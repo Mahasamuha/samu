@@ -492,7 +492,7 @@ class VoiceSessionController(
             }
 
             is OnDeviceSttUnavailableException -> {
-                "On-device speech recognition isn't available. Check that the speech model is downloaded."
+                "The on-device speech recognizer can't be found."
             }
 
             is SpeakerException -> {

@@ -21,6 +21,9 @@
         <!-- set_timer and set_alarm check that a clock app handles their intents. -->
         <intent><action android:name="android.intent.action.SET_TIMER" /></intent>
         <intent><action android:name="android.intent.action.SET_ALARM" /></intent>
+        <!-- SpeechRecognizer.isOnDeviceRecognitionAvailable() resolves the on-device recognizer service through our
+             package manager view; without this the provider is invisible and STT reports unavailable. -->
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
     </queries>
 
     <application
