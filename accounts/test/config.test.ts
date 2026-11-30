@@ -52,6 +52,7 @@ describe("loadConfig", () => {
       user: "accounts",
       name: "accounts",
       passwordFile: "/run/secrets/postgres-password",
+      poolMax: 10,
     });
     assert.equal(config.masterKey.version, 1);
     assert.equal(config.masterKey.key.length, 32);
@@ -70,15 +71,17 @@ describe("loadConfig", () => {
     const config = loadConfig(
       validEnv({
         JWKS_URL: "https://idp.example.invalid/jwks/",
-        CONSTELLATION_MCP_URL: "http://constellation.invalid/mcp/",
+        CONSTELLATION_MCP_URL: "https://constellation.invalid/mcp/",
         ACCOUNTS_MASTER_KEY_VERSION: "2",
         ACCOUNTS_MASTER_KEY_PREVIOUS: OLD_KEY,
+        DATABASE_POOL_MAX: "4",
       }),
     );
+    assert.equal(config.database.poolMax, 4);
     assert.equal(config.jwksUrl, "https://idp.example.invalid/jwks/");
     assert.equal(
       config.constellationMcpUrl,
-      "http://constellation.invalid/mcp",
+      "https://constellation.invalid/mcp",
     );
     assert.equal(config.masterKey.version, 2);
     assert.equal(config.previousMasterKey?.version, 1);
@@ -166,8 +169,25 @@ describe("loadConfig", () => {
     rejects({ ALLOWED_MODELS: " , ," }, /at least one/);
   });
 
-  test("issuer must be https; URLs must parse", () => {
+  test("the pool size must be a positive integer", () => {
+    for (const v of ["0", "-1", "1.5", "abc"])
+      rejects({ DATABASE_POOL_MAX: v }, /DATABASE_POOL_MAX must be a/);
+  });
+
+  test("issuer, JWKS, public base and Constellation URLs must be https; URLs must parse", () => {
     rejects({ ISSUER_URL: "http://idp.example.invalid/" }, /https/);
+    rejects(
+      { JWKS_URL: "http://idp.example.invalid/jwks/" },
+      /JWKS_URL.*https/,
+    );
+    rejects(
+      { PUBLIC_BASE_URL: "http://gateway.example.invalid/" },
+      /PUBLIC_BASE_URL must be an https URL/,
+    );
+    rejects(
+      { CONSTELLATION_MCP_URL: "http://constellation.invalid/mcp" },
+      /CONSTELLATION_MCP_URL must be an https URL/,
+    );
     rejects({ PUBLIC_BASE_URL: "nope" }, /not a valid URL/);
     rejects({ PORT: "-1" }, /non-negative integer/);
   });

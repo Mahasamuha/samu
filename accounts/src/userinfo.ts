@@ -4,6 +4,21 @@ const REFRESH_AFTER_MS = 24 * 3_600_000;
 const REQUEST_TIMEOUT_MS = 5_000;
 const MAX_NAME_LENGTH = 200;
 
+/**
+ * Cleans a display name before it is stored or shown: whitespace runs (including tabs and newlines) become one
+ * space, Unicode control (Cc) and format (Cf) characters (bidi overrides, zero-width marks) are removed, and the
+ * result is trimmed and capped. Returns null when nothing is left.
+ */
+export function cleanDisplayName(raw: string): string | null {
+  const cleaned = raw
+    .replace(/\s+/gu, " ")
+    .replace(/[\p{Cc}\p{Cf}]/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  const capped = Array.from(cleaned).slice(0, MAX_NAME_LENGTH).join("").trim();
+  return capped === "" ? null : capped;
+}
+
 /** The principal fields the refresh decision needs. */
 export interface ProfileSubject {
   id: string;
@@ -94,8 +109,9 @@ export class ProfileFetcher {
     }
     const claims = (await response.json().catch(() => undefined)) as
       { name?: unknown } | undefined;
-    const name = typeof claims?.name === "string" ? claims.name.trim() : "";
-    return name === "" ? null : name.slice(0, MAX_NAME_LENGTH);
+    return typeof claims?.name === "string"
+      ? cleanDisplayName(claims.name)
+      : null;
   }
 
   /** Discovered once and cached; a failed discovery is retried on the next refresh. */

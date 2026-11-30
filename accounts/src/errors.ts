@@ -1,7 +1,7 @@
 /**
  * An error that maps directly to an HTTP response. Thrown anywhere, rendered once in the request handler.
  * `reason` is the machine-readable code clients branch on (docs/phase4-api.md §6); when omitted it is derived
- * from the status.
+ * from the status. Statuses with several causes (502, 503) must pass one explicitly.
  */
 export class HttpError extends Error {
   readonly reason: string;
@@ -24,7 +24,6 @@ const DEFAULT_REASONS: Record<number, string> = {
   404: "not_found",
   413: "payload_too_large",
   429: "rate_limited",
-  503: "identity_provider_unavailable",
 };
 
 /** Config problems are fatal at startup. */

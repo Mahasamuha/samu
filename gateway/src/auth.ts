@@ -103,6 +103,12 @@ export class TokenVerifier {
       );
     if (typeof document.jwks_uri !== "string")
       throw new Error("discovery document has no jwks_uri");
+    // Signing keys come from here, so a plain-http (or unparseable) location is refused.
+    if (
+      !URL.canParse(document.jwks_uri) ||
+      new URL(document.jwks_uri).protocol !== "https:"
+    )
+      throw new Error("discovery jwks_uri is not an https URL");
     return document.jwks_uri;
   }
 }

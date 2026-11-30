@@ -135,8 +135,18 @@ export class VirtualKeyService {
 
     if (!existing) {
       if (!create) return undefined;
+      const name = `samu-${principalId}`;
+      // Bifrost refuses a second key with the same name. A previous attempt that created the key in Bifrost but
+      // failed before the row was saved leaves one behind, which would block this principal for good.
+      for (const orphan of await this.bifrost.findVirtualKeysByName(name)) {
+        await this.bifrost.deleteVirtualKey(orphan.id);
+        log("virtual_key_orphan_deleted", {
+          principalId,
+          virtualKeyId: orphan.id,
+        });
+      }
       const created = await this.bifrost.createVirtualKey({
-        name: `samu-${principalId}`,
+        name,
         providerKeyIds: [providerKeyId],
         allowedModels: this.defaults.allowedModels,
         budget: {

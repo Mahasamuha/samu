@@ -35,8 +35,36 @@ A standalone `maximhq/bifrost:v2.3.1` container (the deployed version), on loopb
 - **Spend reads lag slightly**; nothing in phase 4 depends on reading spend synchronously.
 - **Possible later use:** Bifrost's own key check on create could tell the phone that a pasted Anthropic key is invalid at `PUT /credentials/anthropic` time. Not in the contract (phase 4 doesn't test keys); noted only.
 
+## V1 follow-up (2026-11-30): virtual key names, delete, list
+
+Checked on a scratch `maximhq/bifrost:v2.3.1` (loopback only, invalid placeholder provider key, `auth_config` enabled, run read-only; torn down afterwards). Behind the admin Basic credentials:
+
+| Check | Result |
+|---|---|
+| Two virtual keys with one name | `POST /api/governance/virtual-keys` with a name already in use: **409**, `"A virtual key with this name already exists"`. Names are unique. Without orphan cleanup, a principal whose earlier create succeeded in Bifrost but whose row was never saved (crash or rollback after the create) is stuck: every later create for `samu-<principal id>` gets 409. |
+| Delete | `DELETE /api/governance/virtual-keys/{id}` → 200 `{"message":"Virtual key deleted successfully"}`. Deleting it again, a deleted id on `GET`, or an unknown id → 404 `Virtual key not found`. The name is free again straight away (re-created OK). |
+| List | `GET /api/governance/virtual-keys` → `{count, limit, offset, total_count, virtual_keys}`; `virtual_keys` is `null` when empty. Default `limit` is 25; `limit` and `offset` page it. **`search=<text>`** filters by name: case-insensitive substring (and `%` acts as a wildcard), so the caller compares names exactly. `name=` is ignored (returns everything). **List entries include each key's `value`** (`sk-bf-…`), as does the create response, so the admin credential can read every virtual key. |
+| Inference through a pinned key | Reaches the provider (an invalid placeholder key gives 401 `invalid x-api-key` from the provider, passed through). |
+| Fresh Bifrost, no provider | `POST /api/providers/anthropic/keys` → 404 `Provider not found`, and creating a virtual key pinned to `anthropic` → 400 `invalid provider name: anthropic`. The provider has to exist first: a config with `"providers": {"anthropic": {"keys": []}}` works (provider key create then succeeds). `POST /api/providers` creates the provider but silently ignores a `keys` array. |
+| Hardened container | With `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges` and `/tmp` as tmpfs: healthy, admin login, provider key and virtual key create, inference attempt and a restart all work. Bifrost writes only under `/app/data` (the volume) and leaves `/tmp` empty. Startup takes about 30 s (model catalog sync) before `/health` answers. |
+
+### Consequences
+
+- **Orphan cleanup in accounts** (`VirtualKeyService`): before creating `samu-<principal id>`, list keys by that name (`search=`, exact match, paged), delete any, log `virtual_key_orphan_deleted` (ids only), then create. A failed delete fails the lookup (nothing is created). Verified end to end: a Bifrost key with the principal's name and no row was deleted and replaced on the next lookup.
+- **A fresh install needs `providers.anthropic` in the Bifrost config** with an empty `keys` list; `deploy/README.md` setup step 2 says so.
+
 ## V2: token claims (2026-11-30)
 
 Checked in the provider's token preview: the access token carries only `iss`, `sub`, `aud`, `exp`, `iat`, `auth_time`, `acr`, `jti`. No name claim.
 
 Decision: display names come the standard OIDC way, not from a custom access-token claim. The app requests the `profile` scope (WP-5); accounts reads `name` from the identity provider's userinfo endpoint with the user's token, in the background, at most daily per person (`docs/phase4-api.md` §3). The access token stays authorization-only. The provider was updated to release `profile` (2026-11-30). The accounts CLI (`principal:name`) remains the fallback.
+
+## Bifrost filter check (decision C3, 2026-11-30)
+
+The gateway no longer reaches Bifrost directly. `bifrost-filter` (pinned unprivileged nginx, config `deploy/bifrost-filter/nginx.conf`) sits between them: only `POST /v1/responses` is proxied, everything else is a 404 with an empty JSON body. Checked on a scratch stack (gateway, accounts, Postgres, Bifrost, filter, a throwaway HTTPS identity provider):
+
+- A gateway `POST /v1/responses` for a seeded principal reaches Bifrost through the filter: the placeholder provider key's 401 comes back as the gateway's 502 `upstream_rejected`, with the virtual key arriving intact.
+- From inside the gateway container `bifrost:8080` does not resolve (`EAI_AGAIN`). `bifrost-filter:8080` answers 404 for `/api/governance/virtual-keys` (GET, and POST with valid admin credentials), `/health`, `/v1/models`, `/v1/responses` with GET or DELETE, `/v1/responses/abc` and a dot-segment path back to the admin route. A body over 1 MB gets 413. `//` in the path is merged by nginx and still lands on the one allowed route.
+- Accounts still reaches Bifrost's admin API directly over `llm`.
+- Streaming: not through Bifrost (the placeholder key never yields a stream). Checked the filter itself against a stub event stream: chunks arrived one second apart as sent, `content-type: text/event-stream` and the `Authorization` header passed through.
+- Bifrost stopped: the filter answers 502 `{}` within about 0.4 s. Bifrost started again: the next request succeeds without restarting the filter (the upstream name is resolved per request through Docker's DNS).

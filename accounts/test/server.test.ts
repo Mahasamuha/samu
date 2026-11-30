@@ -56,7 +56,12 @@ describe("server", () => {
       verifier: {
         verify: (authorization) => {
           if (authorization === "Bearer idp-down")
-            throw new HttpError(503, "Identity provider unavailable");
+            throw new HttpError(
+              503,
+              "Identity provider unavailable",
+              {},
+              "identity_provider_unavailable",
+            );
           if (authorization !== VALID)
             throw new HttpError(401, "Invalid token");
           return Promise.resolve({ subject: "sub-1" });

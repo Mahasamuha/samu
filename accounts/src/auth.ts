@@ -57,8 +57,7 @@ export class TokenVerifier {
         requiredClaims: ["exp", "sub"],
       }));
     } catch (e) {
-      if (isIdentityProviderFailure(e))
-        throw new HttpError(503, "Identity provider unavailable");
+      if (isIdentityProviderFailure(e)) throw identityProviderUnavailable();
       if (e instanceof errors.JOSEError) throw invalidToken();
       throw e;
     }
@@ -76,7 +75,7 @@ export class TokenVerifier {
         console.error(
           JSON.stringify({ event: "jwks_discovery_failed", error: String(e) }),
         );
-        throw new HttpError(503, "Identity provider unavailable");
+        throw identityProviderUnavailable();
       });
     return this.jwks;
   }
@@ -99,6 +98,12 @@ export class TokenVerifier {
       );
     if (typeof document.jwks_uri !== "string")
       throw new Error("discovery document has no jwks_uri");
+    // Signing keys come from here, so a plain-http (or unparseable) location is refused.
+    if (
+      !URL.canParse(document.jwks_uri) ||
+      new URL(document.jwks_uri).protocol !== "https:"
+    )
+      throw new Error("discovery jwks_uri is not an https URL");
     return document.jwks_uri;
   }
 }
@@ -116,6 +121,15 @@ function isIdentityProviderFailure(e: unknown): boolean {
     return true;
   if (e instanceof errors.JOSEError) return e.code === "ERR_JOSE_GENERIC";
   return e instanceof TypeError && e.cause != null;
+}
+
+function identityProviderUnavailable(): HttpError {
+  return new HttpError(
+    503,
+    "Identity provider unavailable",
+    {},
+    "identity_provider_unavailable",
+  );
 }
 
 function invalidToken(): HttpError {

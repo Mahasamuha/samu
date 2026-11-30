@@ -19,8 +19,10 @@ jobs:
       contents: read
     uses: ./.github/workflows/checks.yml
 
+  # Tagging and publishing happen on main only; a manual run from another branch just runs the checks.
   version:
     needs: checks
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -49,6 +51,7 @@ jobs:
 
   build-and-push:
     needs: version
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read

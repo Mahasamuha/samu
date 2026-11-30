@@ -1,13 +1,13 @@
 # Deploy: auth gateway + Bifrost + MCP server + accounts
 
-Five containers on private networks: `llm` (gateway, Bifrost, accounts), `tools` (gateway, MCP), `control` (gateway, accounts), `resolve` (MCP, accounts) and `db` (accounts, Postgres; no outbound access). The MCP server can reach accounts but never Bifrost or Postgres; only accounts reaches Postgres. Only the gateway publishes a port, and only to the address in `GATEWAY_BIND` (loopback by default), so the reverse proxy is its only way in. Everything else publishes nothing. The accounts service creates and pins each person's Bifrost virtual key; the gateway asks it for the key on every `/v1/responses` (cached for a minute), so no virtual key needs to live in an env file.
+Six containers on private networks: `llm-edge` (gateway, Bifrost filter), `llm` (Bifrost, Bifrost filter, accounts), `tools` (gateway, MCP), `control` (gateway, accounts), `resolve` (MCP, accounts) and `db` (accounts, Postgres; no outbound access). The gateway is not on `llm`: its only path to Bifrost is the filter, a pinned unprivileged nginx that forwards `POST /v1/responses` and answers 404 to everything else, so even a compromised gateway can't reach Bifrost's admin API (virtual keys, provider keys). Only accounts, with its admin credentials, reaches that API. The MCP server can reach accounts but never Bifrost or Postgres; only accounts reaches Postgres. Only the gateway publishes a port, and only to the address in `GATEWAY_BIND` (loopback by default), so the reverse proxy is its only way in. Everything else publishes nothing, and every container runs with a read-only root filesystem, no capabilities and `no-new-privileges` (Postgres keeps the few capabilities its entrypoint needs). The accounts service creates and pins each person's Bifrost virtual key; the gateway asks it for the key on every `/v1/responses` (cached for a minute), so no virtual key needs to live in an env file.
 
 ```
-phone ──HTTPS──▶ reverse proxy ──▶ gateway (:8080 in container) ──┬─ /v1/responses ─▶ bifrost:8080 ──▶ Anthropic
-                                                                   └─ /mcp ─────────▶ mcp:8080 ─────▶ Brave Search API
+phone ──HTTPS──▶ reverse proxy ──▶ gateway (:8080 in container) ──┬─ /v1/responses ─▶ bifrost-filter:8080 ─▶ bifrost:8080 ──▶ Anthropic
+                                                                   └─ /mcp ─────────▶ mcp:8080 ─────────────▶ Brave Search API
 ```
 
-Before each `/v1/responses` the gateway gets the person's virtual key from `accounts:8080`.
+Before each `/v1/responses` the gateway gets the person's virtual key from `accounts:8080`; accounts talks to `bifrost:8080` directly for the management API.
 
 ## Files
 
@@ -15,11 +15,12 @@ Before each `/v1/responses` the gateway gets the person's virtual key from `acco
 |---|---|---|
 | `.env.example` | `.env` | `GATEWAY_BIND` (host address and port for the reverse proxy), `BRAVE_API_KEY` (the MCP server's web search), `PIRATE_WEATHER_API_KEY` (optional: the server's weather), `PLEX_*` (optional: the music lookup) |
 | `gateway.env.example` | `local/gateway.env` | Issuer, audience, accounts service token, rate limits, body-log retention and the subjects whose bodies are logged |
-| `accounts.env.example` | `local/accounts.env` | Master encryption key, per-caller service tokens, issuer and audience, Bifrost admin URL, default budget and model allowlist |
+| `accounts.env.example` | `local/accounts.env` | Master encryption key, per-caller service tokens, issuer and audience, Bifrost admin URL, default budget and model allowlist, optionally `DATABASE_POOL_MAX` (connections to Postgres, default 10; lookups hold one while they call Bifrost) |
 | (none; generated) | `local/postgres-password` | Database password, one line. A compose secret shared by Postgres and accounts |
 | `bifrost.env.example` | `local/bifrost.env` | Anthropic API key, virtual key (only while the config still defines them; see the phase 4 migration) |
 | `bifrost-admin.env.example` | `local/bifrost-admin.env` | Bifrost admin password. Loaded by both Bifrost and accounts |
 | `bifrost/config.example.json` | `local/bifrost-config.json` | Bifrost config: provider key, virtual key name, model allowlist, budget |
+| `bifrost-filter/nginx.conf` | (none; used as is) | The Bifrost filter's route allowlist. Nothing environment-specific in it, so there is no local copy |
 
 The optional `PLEX_*` settings enable `music_find`, which the phone's `play_music` calls privately to get the exact names in your Plex music library. Get the token through plex.tv's PIN flow: it creates a "Samu" device in your account that you can revoke at any time. The MCP container must be able to reach the Plex server's LAN address; use its IP in `PLEX_URL`, since containers can't resolve `.local` (mDNS) names. Plex's certificate is issued for a `*.plex.direct` name, not the LAN address, so set `PLEX_TLS_NAME` to that name; the certificate is still fully verified.
 
@@ -30,7 +31,7 @@ Compose bind-mounts a secret file with its host permissions, and the two contain
 ## Setup
 
 1. Copy each example to its real location and fill in the placeholders. Generate the Bifrost admin password (`openssl rand -hex 24`), the accounts master key (`openssl rand -base64 32`), the database password (`openssl rand -hex 24 > local/postgres-password`) and the service tokens (`openssl rand -hex 32` each; the gateway's goes in both `gateway.env` and `accounts.env`). Use the same admin user name in `accounts.env` (`BIFROST_ADMIN_USER`) and in the Bifrost config (`admin_username`).
-2. In `local/bifrost-config.json`, set the admin user name. A new install needs neither `providers.anthropic.keys` nor `governance.virtual_keys`/`budgets` there: people's keys are added through accounts (their Anthropic key and budget come with the credential and `DEFAULT_BUDGET_USD`). Only an existing install that still defines them follows the migration below.
+2. In `local/bifrost-config.json`, set the admin user name. A new install needs neither `providers.anthropic.keys` nor `governance.virtual_keys`/`budgets` there: people's keys are added through accounts (their Anthropic key and budget come with the credential and `DEFAULT_BUDGET_USD`). It does need the provider itself, as `"providers": {"anthropic": {"keys": []}}`: on a Bifrost with no `anthropic` provider, creating a provider key or a virtual key fails (`docs/phase4-notes.md`). Only an existing install that still defines them follows the migration below.
 3. Set a spend limit on the Anthropic Console workspace too, as a backstop.
 4. Start the stack. The gateway, MCP and accounts images come from Docker Hub (`mahasamuha/samu-gateway`, `mahasamuha/samu-mcp`, `mahasamuha/samu-accounts`), published by `.github/workflows/images.yml` on every push to `main`; only the `deploy/` directory is needed on the server:
    ```sh
@@ -88,7 +89,7 @@ Check it from outside once it's up: `curl https://<gateway-host>/healthz` return
 
 ## Phase 4 migration (WP-2)
 
-Moves the one existing person's key and budget from the Bifrost config into the accounts service. Phone behavior stays the same. The gateway and accounts must both be on the new images, so do this in one maintenance window; until step 5 the gateway answers 503 for `/v1/responses`.
+Moves the one existing person's key and budget from the Bifrost config into the accounts service. Phone behavior stays the same. The gateway and accounts must both be on the new images, so do this in one maintenance window; until step 5 the gateway answers 503 for `/v1/responses`. The compose file also changes the network layout: the gateway leaves `llm` and reaches Bifrost only through the filter (`UPSTREAM_URL` is set in `compose.yaml`, not in `gateway.env`, so nothing to edit), which `docker compose up -d` creates. A gateway still pointing at `bifrost:8080` would no longer resolve it.
 
 1. Create `local/bifrost-admin.env` from `bifrost-admin.env.example`. Add `BIFROST_ADMIN_USER` to `local/accounts.env` and the matching `governance.auth_config` block (`is_enabled`, `admin_username`, `admin_password: "env.BIFROST_ADMIN_PASSWORD"`) to `local/bifrost-config.json`, as in `bifrost/config.example.json`. Bifrost's dashboard now asks for this login.
 2. In `local/gateway.env`, remove `UPSTREAM_VIRTUAL_KEY` and add `ACCOUNTS_GATEWAY_TOKEN` (the same value as in `accounts.env`). Set `LOG_BODY_SUBJECTS` to the owner's subject if you want bodies logged (otherwise none are).

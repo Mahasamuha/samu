@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { ProfileFetcher } from "../src/userinfo.js";
+import { cleanDisplayName, ProfileFetcher } from "../src/userinfo.js";
 
 const ISSUER = "https://idp.example.invalid/application/o/samu/";
 const NOW = new Date("2026-11-30T12:00:00Z");
@@ -178,5 +178,60 @@ describe("ProfileFetcher", () => {
       fetchFn: () => new Promise(() => {}),
     });
     fetcher.refreshIfStale({ id: "p", profileCheckedAt: null }, "Bearer t");
+  });
+});
+
+describe("cleanDisplayName", () => {
+  test("trims and collapses whitespace runs, tabs and newlines to one space", () => {
+    assert.equal(cleanDisplayName("  Ada \t\n  Lovelace "), "Ada Lovelace");
+  });
+
+  test("strips control and format characters", () => {
+    assert.equal(cleanDisplayName("Ada\u0000 Love\u200Blace"), "Ada Lovelace");
+    assert.equal(cleanDisplayName("\u202EAda\u202C"), "Ada");
+    assert.equal(cleanDisplayName("A\u0007da"), "Ada");
+  });
+
+  test("a name with nothing left is null", () => {
+    for (const raw of ["", "   ", "\u200B\u202E", "\n\t"])
+      assert.equal(cleanDisplayName(raw), null);
+  });
+
+  test("caps the length without splitting a character or leaving trailing space", () => {
+    assert.equal(cleanDisplayName("x".repeat(500))?.length, 200);
+    assert.equal(cleanDisplayName(`${"x".repeat(199)} y`), "x".repeat(199));
+    const emoji = cleanDisplayName("\u{1F600}".repeat(300)) ?? "";
+    assert.equal(Array.from(emoji).length, 200);
+    assert.ok(!/[\uD800-\uDBFF]$/.test(emoji));
+  });
+
+  test("userinfo names are cleaned before they are stored", async () => {
+    const recorded: (string | null)[] = [];
+    const fetcher = new ProfileFetcher({
+      issuerUrl: ISSUER,
+      now: () => NOW,
+      store: {
+        recordProfileCheck: (_id, name) => {
+          recorded.push(name);
+          return Promise.resolve();
+        },
+      },
+      fetchFn: (input) =>
+        Promise.resolve(
+          (typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url
+          ).endsWith("openid-configuration")
+            ? Response.json({
+                issuer: ISSUER,
+                userinfo_endpoint: "https://idp.example.invalid/userinfo/",
+              })
+            : Response.json({ name: "Ada\u202E  \nLovelace" }),
+        ),
+    });
+    await fetcher.refresh("p1", "Bearer t");
+    assert.deepEqual(recorded, ["Ada Lovelace"]);
   });
 });

@@ -40,6 +40,7 @@ export class Accounts {
       // Read per connection, not at startup: a missing file then only makes the database unavailable,
       // and /healthz still answers.
       password: () => readSecretFile(database.passwordFile),
+      max: database.poolMax,
       connectionTimeoutMillis: PING_TIMEOUT_MS,
     });
     // An idle client dropped by the server emits here; without a listener Node would crash the process.

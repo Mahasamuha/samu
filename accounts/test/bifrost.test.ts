@@ -175,6 +175,54 @@ describe("BifrostClient", () => {
     assert.equal(info.isActive, false);
   });
 
+  test("finds virtual keys by exact name, paging through the substring search", async () => {
+    const full = Array.from({ length: 100 }, (_, i) => ({
+      id: `other-${i}`,
+      name: `samu-p1-${i}`,
+    }));
+    const { bifrost, calls } = client((call) =>
+      Response.json({
+        virtual_keys: call.url.includes("offset=0")
+          ? full
+          : [
+              { id: "vk-1", name: "samu-p1" },
+              { id: "vk-2", name: "SAMU-P1" },
+            ],
+      }),
+    );
+    assert.deepEqual(await bifrost.findVirtualKeysByName("samu-p1"), [
+      { id: "vk-1", name: "samu-p1" },
+    ]);
+    assert.equal(calls.length, 2);
+    assert.equal(
+      calls[0]?.url,
+      "http://bifrost.invalid:8080/api/governance/virtual-keys?search=samu-p1&limit=100&offset=0",
+    );
+    assert.equal(calls[0]?.method, "GET");
+  });
+
+  test("a list with no virtual keys (null) finds nothing", async () => {
+    const { bifrost } = client(() => Response.json({ virtual_keys: null }));
+    assert.deepEqual(await bifrost.findVirtualKeysByName("samu-p1"), []);
+  });
+
+  test("deletes a virtual key by id; one already gone is fine, other errors are not", async () => {
+    const ok = client(() => Response.json({}));
+    await ok.bifrost.deleteVirtualKey("vk/1");
+    assert.equal(ok.calls[0]?.method, "DELETE");
+    assert.equal(
+      ok.calls[0]?.url,
+      "http://bifrost.invalid:8080/api/governance/virtual-keys/vk%2F1",
+    );
+    const gone = client(() => new Response("{}", { status: 404 }));
+    await gone.bifrost.deleteVirtualKey("vk-1");
+    const broken = client(() => new Response("{}", { status: 500 }));
+    await assert.rejects(
+      broken.bifrost.deleteVirtualKey("vk-1"),
+      (e) => e instanceof BifrostError && e.status === 500,
+    );
+  });
+
   test("error statuses become typed errors whose message redacts key values", async () => {
     const { bifrost } = client(
       () =>

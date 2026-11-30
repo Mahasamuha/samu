@@ -61,10 +61,18 @@ export interface BifrostAdmin {
   ): Promise<{ id: string; value: string }>;
   updateVirtualKey(id: string, update: UpdateVirtualKey): Promise<void>;
   getVirtualKey(id: string): Promise<VirtualKeyInfo>;
+  /** Every virtual key whose name is exactly `name` (at most one: Bifrost refuses duplicate names). */
+  findVirtualKeysByName(
+    name: string,
+  ): Promise<Array<{ id: string; name: string }>>;
+  /** Deletes a virtual key; one that is already gone is not an error. */
+  deleteVirtualKey(id: string): Promise<void>;
 }
 
 const PROVIDER = "anthropic";
 const REQUEST_TIMEOUT_MS = 10_000;
+/** Page size for the virtual key list; Bifrost's default is 25. */
+const LIST_PAGE_SIZE = 100;
 /** Enough to see what Bifrost complained about; its error bodies can echo key values, which are redacted. */
 const DETAIL_LIMIT = 200;
 
@@ -77,7 +85,7 @@ export interface BifrostClientOptions extends Pick<
 
 /**
  * Bifrost's management API over HTTP Basic with the admin account. Request shapes and behavior were verified on
- * v2.3.1 (docs/phase4-notes.md V1); `deleteProviderKey` was not.
+ * v2.3.1 (docs/phase4-notes.md V1); `deleteProviderKey` was not; virtual key listing and deletion: docs/phase4-notes.md, "V1 follow-up".
  */
 export class BifrostClient implements BifrostAdmin {
   private readonly authorization: string;
@@ -192,6 +200,47 @@ export class BifrostClient implements BifrostAdmin {
         currentUsage: Number(b.current_usage ?? 0),
       })),
     };
+  }
+
+  async findVirtualKeysByName(
+    name: string,
+  ): Promise<Array<{ id: string; name: string }>> {
+    // `search` is a case-insensitive substring match, so the exact comparison is done here.
+    const found: Array<{ id: string; name: string }> = [];
+    for (let offset = 0; ; offset += LIST_PAGE_SIZE) {
+      const body = await this.call(
+        "list virtual keys",
+        "GET",
+        `/governance/virtual-keys?search=${encodeURIComponent(name)}&limit=${LIST_PAGE_SIZE}&offset=${offset}`,
+      );
+      const page =
+        typeof body === "object" && body !== null
+          ? ((body as Record<string, unknown>).virtual_keys ?? [])
+          : [];
+      if (!Array.isArray(page))
+        throw new BifrostError(
+          "list virtual keys",
+          undefined,
+          "response has no virtual key list",
+        );
+      for (const entry of page as Array<Record<string, unknown>>)
+        if (typeof entry.id === "string" && entry.name === name)
+          found.push({ id: entry.id, name });
+      if (page.length < LIST_PAGE_SIZE) return found;
+    }
+  }
+
+  async deleteVirtualKey(id: string): Promise<void> {
+    try {
+      await this.call(
+        "delete virtual key",
+        "DELETE",
+        `/governance/virtual-keys/${encodeURIComponent(id)}`,
+      );
+    } catch (e) {
+      if (e instanceof BifrostError && e.status === 404) return;
+      throw e;
+    }
   }
 
   private async call(

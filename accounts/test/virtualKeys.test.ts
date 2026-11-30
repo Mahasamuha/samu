@@ -24,6 +24,21 @@ class FakeBifrost implements BifrostAdmin {
   created: CreateVirtualKey[] = [];
   updates: Array<{ id: string; update: UpdateVirtualKey }> = [];
   failUpdates = false;
+  /** Virtual keys that already exist in Bifrost, by id. */
+  existing = new Map<string, string>();
+  deleted: string[] = [];
+  findVirtualKeysByName(name: string) {
+    return Promise.resolve(
+      [...this.existing]
+        .filter(([, n]) => n === name)
+        .map(([id]) => ({ id, name })),
+    );
+  }
+  deleteVirtualKey(id: string) {
+    this.deleted.push(id);
+    this.existing.delete(id);
+    return Promise.resolve();
+  }
   createProviderKey = () => Promise.resolve();
   deleteProviderKey = () => Promise.resolve();
   getVirtualKey = () => Promise.reject(new Error("unused"));
@@ -118,6 +133,52 @@ describe("VirtualKeyService.lookup", () => {
       value: "sk-bf-generated",
       pinnedProviderKeyId: "pk-1",
     });
+  });
+
+  test("deletes a leftover Bifrost key with the principal's name before creating, and logs only ids", async () => {
+    const { store, bifrost, service } = setup();
+    store.resolutions.set("p1", resolution("pk-1"));
+    bifrost.existing.set("orphan-1", "samu-p1");
+    bifrost.existing.set("orphan-2", "samu-p1");
+    bifrost.existing.set("someone-else", "samu-p2");
+    const lines: string[] = [];
+    const original = console.log;
+    console.log = (line: string) => void lines.push(line);
+    try {
+      assert.equal(await service.lookup("p1"), "sk-bf-generated");
+    } finally {
+      console.log = original;
+    }
+    assert.deepEqual(bifrost.deleted, ["orphan-1", "orphan-2"]);
+    assert.equal(bifrost.created.length, 1);
+    const orphanLogs = lines
+      .map((l) => JSON.parse(l) as Record<string, unknown>)
+      .filter((l) => l.event === "virtual_key_orphan_deleted");
+    assert.deepEqual(
+      orphanLogs.map((l) => [l.principalId, l.virtualKeyId]),
+      [
+        ["p1", "orphan-1"],
+        ["p1", "orphan-2"],
+      ],
+    );
+    assert.ok(!lines.some((l) => l.includes("sk-bf")));
+  });
+
+  test("no leftover key means no delete", async () => {
+    const { store, bifrost, service } = setup();
+    store.resolutions.set("p1", resolution("pk-1"));
+    await service.lookup("p1");
+    assert.deepEqual(bifrost.deleted, []);
+  });
+
+  test("a failed delete fails the lookup before a key is created or stored", async () => {
+    const { store, bifrost, service } = setup();
+    store.resolutions.set("p1", resolution("pk-1"));
+    bifrost.existing.set("orphan-1", "samu-p1");
+    bifrost.deleteVirtualKey = () => Promise.reject(new Error("bifrost down"));
+    await assert.rejects(service.lookup("p1"), /bifrost down/);
+    assert.equal(bifrost.created.length, 0);
+    assert.equal(store.keys.size, 0);
   });
 
   test("an up-to-date key is returned without touching Bifrost", async () => {

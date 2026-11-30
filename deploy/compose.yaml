@@ -1,15 +1,26 @@
-# Auth gateway + Bifrost + MCP server + accounts service + its Postgres. Real values live in deploy/local/ and
+# Auth gateway + Bifrost (behind a route-filtering proxy) + MCP server + accounts service + its Postgres. Real values live in deploy/local/ and
 # deploy/.env (both gitignored); see README.md for setup. The gateway, MCP and accounts images are pulled from Docker Hub (published by
 # .github/workflows/images.yml); compose.build.yaml builds them from source instead, for development.
 name: assistant
 
+# Locked-down container defaults; services opt in with `<<: *hardened`. YAML merge keys replace lists rather than
+# extending them, so a service that needs more tmpfs entries or capabilities lists them in full.
+x-hardened: &hardened
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+
 services:
   gateway:
+    <<: *hardened
     image: mahasamuha/samu-gateway:${IMAGE_TAG:-latest}
     restart: unless-stopped
     env_file: local/gateway.env
     environment:
-      UPSTREAM_URL: http://bifrost:8080
+      UPSTREAM_URL: http://bifrost-filter:8080
       MCP_URL: http://mcp:8080
       ACCOUNTS_URL: http://accounts:8080
       PORT: "8080"
@@ -18,18 +29,12 @@ services:
       - "${GATEWAY_BIND:-127.0.0.1:8787}:8080"
     volumes:
       - gateway-logs:/app/logs
-    # Internet-facing through the proxy: only the logs volume is writable.
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop: [ALL]
-    security_opt:
-      - no-new-privileges:true
+    # Internet-facing through the proxy: only the logs volume is writable (and /tmp, from the anchor).
     depends_on:
-      - bifrost
+      - bifrost-filter
       - mcp
       - accounts
-    # A stopped Bifrost or MCP container stops resolving; Docker's DNS then forwards the name upstream, and the
+    # A stopped filter or MCP container stops resolving; Docker's DNS then forwards the name upstream, and the
     # default 5 s resolver timeout made every request to it hang that long before a 502. One 1 s try instead.
     # Replacing the options drops Docker's defaults, so edns0 is set again.
     dns_opt:
@@ -37,7 +42,7 @@ services:
       - "attempts:1"
       - "edns0"
     networks:
-      - llm
+      - llm-edge
       - tools
       - control
 
@@ -45,6 +50,7 @@ services:
   # outbound access for the search API. It reads untrusted web content, so it gets its own network
   # (it can't reach Bifrost's admin API) and a locked-down container.
   mcp:
+    <<: *hardened
     image: mahasamuha/samu-mcp:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
@@ -57,12 +63,6 @@ services:
       PLEX_TLS_NAME: ${PLEX_TLS_NAME:-}
       PLEX_MUSIC_SECTION: ${PLEX_MUSIC_SECTION:-}
       PORT: "8080"
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop: [ALL]
-    security_opt:
-      - no-new-privileges:true
     networks:
       - tools
       - resolve
@@ -71,6 +71,7 @@ services:
   # and the MCP server (resolve), each with its own service token; talks to Bifrost's admin API over llm and to
   # Postgres over db. No ports.
   accounts:
+    <<: *hardened
     image: mahasamuha/samu-accounts:${IMAGE_TAG:-latest}
     restart: unless-stopped
     # bifrost-admin.env holds the one admin password, shared with Bifrost (which reads it as env.BIFROST_ADMIN_PASSWORD).
@@ -85,12 +86,6 @@ services:
       DATABASE_PASSWORD_FILE: /run/secrets/postgres-password
     secrets:
       - postgres-password
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop: [ALL]
-    security_opt:
-      - no-new-privileges:true
     depends_on:
       - postgres
     networks:
@@ -101,6 +96,7 @@ services:
 
   # The accounts service's only database. Holds encrypted credentials; back up the accounts-db volume (README).
   postgres:
+    <<: *hardened
     image: postgres:17.11-alpine3.24
     restart: unless-stopped
     environment:
@@ -111,19 +107,16 @@ services:
       - postgres-password
     volumes:
       - accounts-db:/var/lib/postgresql/data
-    read_only: true
     tmpfs:
       - /tmp
       - /var/run/postgresql
     # The entrypoint starts as root to fix data-directory ownership, then drops to the postgres user.
-    cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
-    security_opt:
-      - no-new-privileges:true
     networks:
       - db
 
   bifrost:
+    <<: *hardened
     image: maximhq/bifrost:v2.3.1
     restart: unless-stopped
     env_file:
@@ -133,13 +126,32 @@ services:
       # Config store (virtual keys, budget usage) and cost logs; must persist across restarts.
       - bifrost-data:/app/data
       - ./local/bifrost-config.json:/app/data/config.json:ro
-    # No ports: Bifrost is reachable only from the gateway. Outbound access to the provider is still needed.
+    # No ports: Bifrost is reachable only from accounts (admin API) and the filter (inference). Outbound access to
+    # the provider is still needed. Verified on v2.3.1 with a read-only root: it writes only under /app/data (the
+    # volume) and never touches /tmp; the anchor's tmpfs is kept as a harmless default.
     networks:
       - llm
 
-# Separate networks so each container reaches only what it needs: the gateway is the only one on both llm and
-# tools; the MCP server can reach accounts (resolve) but never Bifrost or Postgres; only accounts reaches Postgres.
+  # The gateway's only way to Bifrost: forwards POST /v1/responses and answers 404 to everything else, so the
+  # internet-facing gateway can't reach Bifrost's admin API even if it is compromised (docs/phase4-notes.md).
+  # Unprivileged nginx; the config is tracked and holds nothing environment-specific. No ports.
+  bifrost-filter:
+    <<: *hardened
+    image: nginxinc/nginx-unprivileged:1.30.6-alpine
+    restart: unless-stopped
+    volumes:
+      - ./bifrost-filter/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - bifrost
+    networks:
+      - llm-edge
+      - llm
+
+# Separate networks so each container reaches only what it needs: the gateway reaches Bifrost only through the
+# filter (llm-edge); only the filter and accounts are on llm with Bifrost; the MCP server can reach accounts
+# (resolve) but never Bifrost or Postgres; only accounts reaches Postgres.
 networks:
+  llm-edge: {}
   llm: {}
   tools: {}
   control: {}

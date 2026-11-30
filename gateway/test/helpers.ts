@@ -210,3 +210,26 @@ export async function waitFor(
     await new Promise((r) => setTimeout(r, 10));
   }
 }
+
+/**
+ * Redirects in-process fetches whose URL starts with `from` to `to` (the placeholder https origin to a local http
+ * server). Returns a function that restores the original fetch.
+ */
+export function rewriteFetch(from: string, to: string): () => void {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit) => {
+    const target =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    return realFetch(
+      target.startsWith(from) ? to + target.slice(from.length) : input,
+      init,
+    );
+  };
+  return () => {
+    globalThis.fetch = realFetch;
+  };
+}

@@ -13,6 +13,8 @@ export interface DatabaseConfig {
   user: string;
   name: string;
   passwordFile: string;
+  /** Maximum pool size. Lookups hold a connection while they call Bifrost, so this bounds concurrent lookups. */
+  poolMax: number;
 }
 
 export interface Config {
@@ -68,6 +70,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       user: required(env, "DATABASE_USER"),
       name: required(env, "DATABASE_NAME"),
       passwordFile: required(env, "DATABASE_PASSWORD_FILE"),
+      poolMax: positiveInteger(env, "DATABASE_POOL_MAX", 10),
     },
     ...masterKeys(env),
     serviceTokens: {
@@ -77,7 +80,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     issuerUrl: httpsUrl(env, "ISSUER_URL"),
     jwksUrl: env.JWKS_URL ? httpsUrl(env, "JWKS_URL") : undefined,
     audience: required(env, "AUDIENCE"),
-    publicBaseUrl: url(env, "PUBLIC_BASE_URL").replace(/\/+$/, ""),
+    publicBaseUrl: httpsUrl(env, "PUBLIC_BASE_URL").replace(/\/+$/, ""),
     bifrostAdminUrl: url(env, "BIFROST_ADMIN_URL").replace(/\/+$/, ""),
     bifrostAdminUser: required(env, "BIFROST_ADMIN_USER"),
     bifrostAdminPassword: required(env, "BIFROST_ADMIN_PASSWORD"),
@@ -85,7 +88,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     defaultBudgetReset: required(env, "DEFAULT_BUDGET_RESET"),
     allowedModels: list(env, "ALLOWED_MODELS"),
     constellationMcpUrl: env.CONSTELLATION_MCP_URL
-      ? url(env, "CONSTELLATION_MCP_URL").replace(/\/+$/, "")
+      ? httpsUrl(env, "CONSTELLATION_MCP_URL").replace(/\/+$/, "")
       : undefined,
   };
 }
@@ -102,7 +105,7 @@ function url(env: NodeJS.ProcessEnv, name: string): string {
   return value;
 }
 
-/** Signing keys come from here, so plain http is refused. Upstream URLs stay http on the private network. */
+/** Signing keys and public/user-facing URLs must be https. Upstream URLs stay http on the private network. */
 function httpsUrl(env: NodeJS.ProcessEnv, name: string): string {
   const value = url(env, name);
   if (new URL(value).protocol !== "https:")
@@ -120,6 +123,16 @@ function integer(
   const value = Number(raw);
   if (!Number.isInteger(value) || value < 0)
     throw new ConfigError(`${name} must be a non-negative integer`);
+  return value;
+}
+
+function positiveInteger(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+): number {
+  const value = integer(env, name, fallback);
+  if (value < 1) throw new ConfigError(`${name} must be a positive integer`);
   return value;
 }
 

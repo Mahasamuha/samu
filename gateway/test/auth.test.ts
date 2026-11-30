@@ -9,6 +9,7 @@ import {
   jwksServer,
   listen,
   makeKey,
+  rewriteFetch,
   signToken,
   testConfig,
   type LocalServer,
@@ -189,26 +190,22 @@ describe("TokenVerifier", () => {
 describe("TokenVerifier JWKS discovery", () => {
   test("discovers the JWKS URL from the issuer's OpenID configuration", async () => {
     const key = await makeKey();
-    let base = "";
     let discoveryHits = 0;
     const idp = await listen((req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
-      if (req.url === "/.well-known/openid-configuration") {
+      if (req.url === "/application/o/samu/.well-known/openid-configuration") {
         discoveryHits++;
-        res.end(
-          JSON.stringify({ issuer: `${base}/`, jwks_uri: `${base}/keys` }),
-        );
-      } else if (req.url === "/keys") {
+        res.end(JSON.stringify({ issuer: ISSUER, jwks_uri: `${ISSUER}keys` }));
+      } else if (req.url === "/application/o/samu/keys") {
         res.end(JSON.stringify({ keys: [key.jwk] }));
       } else {
         res.writeHead(404).end();
       }
     });
-    base = idp.url;
+    const restore = rewriteFetch("https://idp.example.invalid", idp.url);
     try {
-      const issuer = `${base}/`;
-      const verifier = new TokenVerifier(testConfig({ issuerUrl: issuer }));
-      const token = await signToken(key, { iss: issuer });
+      const verifier = new TokenVerifier(testConfig());
+      const token = await signToken(key);
       assert.equal(
         (await verifier.verify(`Bearer ${token}`)).subject,
         "user-1",
@@ -216,7 +213,33 @@ describe("TokenVerifier JWKS discovery", () => {
       await verifier.verify(`Bearer ${token}`);
       assert.equal(discoveryHits, 1, "discovery runs once and is cached");
     } finally {
+      restore();
       await idp.close();
+    }
+  });
+
+  test("a discovered jwks_uri that is not https gives 503", async () => {
+    for (const jwksUri of [
+      "http://127.0.0.1:1/keys",
+      "not a url",
+      "ftp://x/",
+    ]) {
+      const idp = await listen((_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ issuer: ISSUER, jwks_uri: jwksUri }));
+      });
+      const restore = rewriteFetch("https://idp.example.invalid", idp.url);
+      try {
+        const verifier = new TokenVerifier(testConfig());
+        const e = await rejection(
+          verifier.verify(`Bearer ${await signToken(await makeKey())}`),
+        );
+        assert.equal(e.status, 503, jwksUri);
+        assert.equal(e.reason, "identity_provider_unavailable");
+      } finally {
+        restore();
+        await idp.close();
+      }
     }
   });
 
@@ -259,22 +282,20 @@ describe("TokenVerifier JWKS discovery", () => {
 
   test("failed discovery is retried on the next request", async () => {
     const key = await makeKey();
-    let base = "";
     let up = false;
     const idp = await listen((req, res) => {
       if (!up) return void res.writeHead(500).end();
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         req.url?.endsWith("openid-configuration")
-          ? JSON.stringify({ issuer: `${base}/`, jwks_uri: `${base}/keys` })
+          ? JSON.stringify({ issuer: ISSUER, jwks_uri: `${ISSUER}keys` })
           : JSON.stringify({ keys: [key.jwk] }),
       );
     });
-    base = idp.url;
+    const restore = rewriteFetch("https://idp.example.invalid", idp.url);
     try {
-      const issuer = `${base}/`;
-      const verifier = new TokenVerifier(testConfig({ issuerUrl: issuer }));
-      const token = await signToken(key, { iss: issuer });
+      const verifier = new TokenVerifier(testConfig());
+      const token = await signToken(key);
       assert.equal(
         (await rejection(verifier.verify(`Bearer ${token}`))).status,
         503,
@@ -285,6 +306,7 @@ describe("TokenVerifier JWKS discovery", () => {
         "user-1",
       );
     } finally {
+      restore();
       await idp.close();
     }
   });
