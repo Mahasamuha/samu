@@ -1,6 +1,6 @@
 # Phase 4 — Principals, credentials, and connectors (plan)
 
-Status: started 2026-11-30 (kickoff docs, WP-K); nothing built yet. Planned 2026-10-31; revised at kickoff with the review in `docs/phase4-implementation.md`. Builds on phase 3.5 (`docs/phase3.5-plan.md`, done). Work packages: `docs/phase4-implementation.md`. Routes, payloads, errors and schema: `docs/phase4-api.md`, which wins over this file on details.
+Status: started 2026-11-30. WP-K (kickoff docs), WP-1 (accounts scaffold), WP-2 (per-person virtual keys), V1 and V2 are done; WP-3 is next, after a review-fix round (hardening, a Bifrost filter proxy, a shared server package). Planned 2026-10-31; revised at kickoff with the review in `docs/phase4-implementation.md`. Builds on phase 3.5 (`docs/phase3.5-plan.md`, done). Work packages: `docs/phase4-implementation.md`. Routes, payloads, errors and schema: `docs/phase4-api.md`, which wins over this file on details.
 
 ## 1. Goal
 
@@ -22,7 +22,7 @@ Non-goals for this phase:
 | Decision | Rationale |
 |---|---|
 | Identity = identity-provider `sub` | The gateway already verifies it on every request and rate-limits by it. A principal row is created on first authenticated request; no separate sign-up. Other phones only ever see an internal principal id and display name, never the `sub`. |
-| Every service verifies the user's token itself (2026-11-30) | The gateway forwards the phone's bearer token to the MCP service and accounts; each verifies it (JWKS, `iss`, `aud`, `exp`) and takes the principal from `sub`. No trusted principal header exists, so there is nothing to strip or spoof. The MCP container reads untrusted web content and can now reach accounts, which is why this is mandatory rather than defense in depth. Each caller also presents its own service token to accounts, which limits it to its own routes. |
+| Internal token to MCP, minted by accounts (2026-11-30) | The MCP service never receives the user's token. Per `/mcp` request the gateway exchanges the phone's token at accounts for an internal token (Ed25519 JWT, `iss: samu-accounts`, `aud: samu-internal`, `sub` = the user, 60 s) and passes that on. Forwarding the user's token would hand a compromised MCP container (untrusted content, outbound internet, most plausibly a supply-chain compromise) a token the public gateway accepts for ~10 minutes: spending that person's budget, managing their keys and grants. Accounts mints, not the gateway: a gateway that signed could mint for any user and drive MCP as anyone; with accounts minting, a compromised gateway can only obtain tokens for people whose real tokens it already sees. Asymmetric, so verifiers can't mint. Accounts holds the private key in memory only, rotates it every 7 days, each key valid 9 days, and stores the public keys for MCP. Accounts still verifies the real user token on the gateway's routes. No principal header exists anywhere. |
 | Secrets never reach a phone | Unchanged non-negotiable. Keys are entered on the phone and sent once, write-only; OAuth tokens for upstream services are held only on the server. |
 | API-key credentials are shareable | Grant = (grantee, connector, credential). Only the credential's owner can create or revoke one. |
 | OAuth connections are **never** shareable | The data model has no grant path for them, not a hidden one. A connection is a person's account on another service. |
@@ -54,7 +54,7 @@ For a principal and a connector, fixed order:
 3. A wildcard grant.
 4. None: the connector's tools are left out of the session.
 
-Every tool call and every LLM request logs the credential ID used (never the secret) with the principal. That is the audit trail and the per-person cost record for providers Bifrost doesn't track.
+Accounts logs each resolution (credential ID, never the secret, with the principal and connector). The gateway caches the virtual-key lookup, so for LLM requests that is once per cache fill, about once a minute per person; Bifrost logs each request against the person's virtual key. Together they are the audit trail and the per-person cost record for providers Bifrost doesn't track.
 
 ## 4. Architecture
 
@@ -63,12 +63,13 @@ Phone ── HTTPS + bearer ──▶ Reverse proxy ──▶ Auth gateway
                                                  │  verifies JWT, forwards the bearer; each service re-verifies it
                          ┌───────────────────────┼─────────────────────────┐
                          ▼                       ▼                         ▼
-                   Bifrost (llm net)       MCP service (tools net)   Accounts service (new)
-                   VK per principal        resolves credentials      DB + master key; credentials,
-                                           per call from accounts;   grants, OAuth connect + refresh,
-                                           MCP client to upstream    Bifrost provisioning
-                                           connectors                       │
-                                                                            ▼
+                   bifrost-filter          MCP service (tools net)   Accounts service (new)
+                   (llm-edge net;          resolves credentials      DB + master key; credentials,
+                   POST /v1/responses      per call from accounts;   grants, OAuth connect + refresh,
+                   only)                   MCP client to upstream    Bifrost provisioning
+                         ▼                 connectors                (direct to Bifrost admin)
+                   Bifrost (llm net)                                        │
+                   VK per principal                                         ▼
                                                                Upstream authorization servers
                                                                (Asterism for our own MCP servers)
 ```
@@ -111,7 +112,7 @@ Phone ── HTTPS + bearer ──▶ Reverse proxy ──▶ Auth gateway
 
 ### MCP service
 
-- Verifies the forwarded token (same checks as the gateway). `buildServer()` becomes `buildServer(principal)`. Tools register only when accounts resolves a credential for their connector, so availability per person falls out of resolution.
+- Verifies the internal token (§2, minted by accounts) against the public keys accounts serves, cached, refetched on an unknown `kid`. It never sees the user's token and no longer talks to the identity provider. `buildServer()` becomes `buildServer(principal)`. Tools register only when accounts resolves a credential for their connector, so availability per person falls out of resolution.
 - Per-principal availability reaches the phone through `capability://index` (phase 3.5): the index lists only capabilities whose required remote tools registered for this principal. Connector capabilities come from the accounts catalog; their text never comes from upstream servers. The phone's index cache is keyed to the principal and deleted on sign-out.
 - Existing tools (`web_search`, `get_weather`, `music_find`) read their key from accounts instead of env. Env keys become a migration path only (§8 step 2), then go away.
 - New: an MCP client to upstream connectors. For each connected upstream, it fetches `tools/list`, keeps the catalog's allowlisted tools, namespaces them (`constellation__read_file`), and forwards `tools/call` with the principal's token for that upstream.
@@ -121,6 +122,7 @@ Phone ── HTTPS + bearer ──▶ Reverse proxy ──▶ Auth gateway
 
 ### Bifrost
 
+- The gateway reaches Bifrost only through `bifrost-filter`, a small nginx proxy on a `llm-edge` network (gateway + filter) that allows only `POST /v1/responses`. The gateway is not on Bifrost's `llm` network. Bifrost's admin API shares the inference port and the OSS edition has no scoped API keys, so without the filter a compromised gateway was one password away from full Bifrost admin. Accounts stays on `llm` for provisioning.
 - One virtual key per principal, each with its own budget. New principals get a default budget from accounts' config.
 - A principal's own Anthropic key: registered in Bifrost as a provider key and pinned to their virtual key (`key_ids`, which the current config already uses).
 - A principal using a granted Anthropic key: their virtual key is pinned to the owner's provider key; budget and cost stay on the grantee's virtual key.
@@ -178,6 +180,7 @@ Initial entries:
 - Revoking a grant takes effect on the grantee's next request (resolution is per call).
 - Upstream MCP output is untrusted content: it counts as outside content for the confirmation policy (plan §2), same as search and weather.
 - The MCP service can now reach accounts. Its service token allows only resolve and needs-reconnect, always with a valid user token, so a compromised MCP container can get secrets only for principals whose tokens pass through it.
+- The gateway can reach only `POST /v1/responses` on Bifrost (the filter, §4), so a compromised gateway can't use Bifrost's admin API.
 - Body logs and the debug toggle are limited to `LOG_BODY_SUBJECTS` (§2), so a second person's prompts aren't kept by default.
 
 ## 8. Rollout

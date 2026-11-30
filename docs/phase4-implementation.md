@@ -1,10 +1,10 @@
 # Phase 4 implementation plan: principals, credentials, connectors
 
-Status: WP-K done 2026-11-30 (this file, `docs/phase4-plan.md`, `docs/phase4-api.md`, `docs/plan.md`, `CLAUDE.md`); WP-1 next. Drafted 2026-10-31. Builds on phase 3.5 (`docs/phase3.5-plan.md`): MCP `buildServer(principal)` builds a per-principal `capability://index`; upstream connector capabilities (Constellation) come from the accounts catalog; the MCP server's stale-while-revalidate cache of upstream `tools/list` is keyed by principal + connector (definitions only, never tokens).
+Status: WP-K done 2026-11-30 (this file, `docs/phase4-plan.md`, `docs/phase4-api.md`, `docs/plan.md`, `CLAUDE.md`); WP-1, WP-2, V1 and V2 done 2026-11-30 (commits 4a11921, 2ec0077, 3acf092, a066585). WP-3 is next, after a review-fix round now in progress (hardening, a Bifrost filter proxy, a shared server package). Drafted 2026-10-31. Builds on phase 3.5 (`docs/phase3.5-plan.md`): MCP `buildServer(principal)` builds a per-principal `capability://index`; upstream connector capabilities (Constellation) come from the accounts catalog; the MCP server's stale-while-revalidate cache of upstream `tools/list` is keyed by principal + connector (definitions only, never tokens).
 
 ## Context
 
-`docs/phase4-plan.md` (drafted 2026-10-31) designs multi-person support: per-person identity, write-only stored credentials, grants for API keys, OAuth connectors, starting with Constellation. Nothing is built. This plan splits it into work packages that Sonnet implementors can each pick up cold, in dependency order, and records where the design needs adjusting first. Every WP codes against `docs/phase4-api.md`; if a WP needs the contract changed, change that file first, in the same PR.
+`docs/phase4-plan.md` (drafted 2026-10-31) designs multi-person support: per-person identity, write-only stored credentials, grants for API keys, OAuth connectors, starting with Constellation. WP-K, WP-1 and WP-2 are built (see the status line). This plan splits it into work packages that Sonnet implementors can each pick up cold, in dependency order, and records where the design needs adjusting first. Every WP codes against `docs/phase4-api.md`; if a WP needs the contract changed, change that file first, in the same PR.
 
 Decisions taken in this planning round:
 - **Drizzle** for the accounts service (resolves §9 ORM question).
@@ -29,12 +29,15 @@ These come from reading the current gateway/MCP/app code against the plan. All t
 ## Target topology
 
 ```
-networks:  llm     = gateway, bifrost, accounts      (accounts uses Bifrost admin API)
-           tools   = gateway, mcp
-           control = gateway, accounts
-           resolve = mcp, accounts                    (MCP can reach accounts, never Bifrost)
-           db      = accounts, postgres
+networks:  llm-edge = gateway, bifrost-filter           (the gateway's only path to Bifrost)
+           llm      = bifrost, bifrost-filter, accounts (accounts uses Bifrost admin API; the gateway is not on it)
+           tools    = gateway, mcp
+           control  = gateway, accounts
+           resolve  = mcp, accounts                     (MCP can reach accounts, never Bifrost)
+           db       = accounts, postgres
 ```
+
+`bifrost-filter` is a pinned unprivileged nginx that forwards only `POST /v1/responses` to Bifrost and answers 404 to everything else, so a compromised gateway can't reach Bifrost's admin API.
 
 Accounts is not on `tools`; MCP is not on `llm` or `db`.
 
@@ -53,7 +56,7 @@ Each WP is one Sonnet task, one branch and PR, conventional-prefix commits, type
 - `CLAUDE.md`: current phase, "one user", gateway state line, route allowlist, env list, repo layout (`accounts/`).
 - New `docs/phase4-api.md`: the contract every WP codes against — public routes, internal accounts routes, JSON shapes, error codes, DB schema. Server and app WPs can then run in parallel.
 
-### WP-1 — Accounts scaffold (after WP-K)
+### WP-1 — Accounts scaffold (after WP-K) — done 2026-11-30
 - `accounts/`: pnpm, TS strict ESM, Node ≥24, same `package.json`/`tsconfig`/`Dockerfile`/`.dockerignore` shape as `gateway/`. Deps: `drizzle-orm`, `pg`, `jose`; dev: `drizzle-kit`, `@types/pg`.
 - `src/config.ts` modeled on `gateway/src/config.ts` (same `required`/`url`/`duration` helpers). Env per `docs/phase4-api.md` §9.
 - `src/auth.ts`: copy of the gateway's `TokenVerifier` (header comment: keep in sync with gateway and mcp copies) + caller check by service token (constant-time compare).
@@ -63,19 +66,21 @@ Each WP is one Sonnet task, one branch and PR, conventional-prefix commits, type
 - `deploy/compose.yaml`: `accounts` + `postgres` (pinned tag, volume `accounts-db`), networks per topology, same hardening (`read_only`, `cap_drop`, `no-new-privileges`). `deploy/accounts.env.example`, README rows + backup note.
 - `.github/workflows/images.yml`: add `accounts` to the matrix (`mahasamuha/samu-accounts`) with smoke env; healthz must not need the DB to be up (report db status separately or lazily connect).
 
-### WP-2 — Principals + per-principal virtual keys (after WP-1, V1)
-- Accounts: principal upsert on every verified request; display name from userinfo in the background (`docs/phase4-api.md` §3). `src/bifrost.ts` admin client (shapes from V1). `src/catalog.ts` with the five entries from phase4-plan §5 (fields per `api_key` connector, e.g. Plex: `token`, `url`, `tls_name`, `music_section`).
-- Internal `GET /internal/virtual-key` (gateway token + user JWT): resolve the `anthropic` credential (own → grant → wildcard), ensure the VK exists and is pinned to that provider key with the default budget, return the VK value. None → 404 `no_model_access`.
+### WP-2 — Principals + per-principal virtual keys (after WP-1, V1) — done 2026-11-30
+- Accounts: principal upsert on every verified request; display name from userinfo in the background (`docs/phase4-api.md` §3). `src/bifrost.ts` admin client (shapes from V1). `src/catalog.ts` with the five entries from phase4-plan §5 (fields per `api_key` connector, e.g. Plex: `token`, `url`, `tlsName`, `musicSection`).
+- Internal `GET /internal/virtual-key` (gateway token + user JWT): resolve the `anthropic` credential (own → grant → wildcard), ensure the VK exists and is pinned to that provider key with the default budget, return the VK value. None → 403 `no_model_access`.
 - Seed CLI (`pnpm run seed:owner -- --sub <sub>`): creates the owner principal, imports the current Anthropic key as their credential and provider key, adopts the existing VK and budget. Run inside the container; values from env once, never logged.
 - Gateway (`gateway/src/index.ts`, `config.ts`, `proxy.ts`): `/v1/responses` looks up VK via accounts with a 60 s in-memory cache keyed by sub, dropped on an upstream 401/403; no VK → 403 with `reason: "no_model_access"` (`docs/phase4-api.md` §1, §6). Add `reason` to the existing errors. Remove `UPSTREAM_VIRTUAL_KEY` (config, `gateway.env.example`, workflow smoke env). Add `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`.
 - Gateway body log and debug toggle: only for subjects in `LOG_BODY_SUBJECTS` (comma-separated; unset logs no bodies). Before the second person signs in.
 
 ### WP-3 — API-key credentials (after WP-2)
 - Accounts: `PUT /credentials/{connector}` (validate fields against catalog; encrypt; for `anthropic` also create/replace the Bifrost provider key and re-pin the owner's VK), `DELETE /credentials/{connector}`, `GET /connectors` (status per principal: `own`, `shared` + owner name, `available`, `needs_reconnect`, `unavailable`). Write-only: no route returns a secret. Log principal/connector/action only.
-- Internal `POST /internal/resolve` (MCP token + user JWT): body `{connectors:[...]}` → `{resolved:{id:{credentialId, secret|fields}}}`. Logs credential ID + principal per resolution.
+- Internal token (`docs/phase4-api.md` §3.3): accounts generates Ed25519 keys in memory, rotates weekly (9-day validity), stores public keys (`SigningKeys`), mints via `POST /internal/token-exchange`, serves `GET /internal/signing-keys`, and verifies internal tokens on MCP routes; the gateway exchanges and caches per subject; MCP verifies internal tokens only (no user-token verifier copy in MCP).
+- Internal `POST /internal/resolve` (MCP token + internal token): request and response shapes per `docs/phase4-api.md` §3.2. Logs credential ID + principal per resolution.
 - Gateway: generalize `ROUTES` from POST-only to method + path pattern (keep matching on the raw target, `index.ts:34`); add the control routes forwarding to accounts with the user bearer and gateway token; `forward()` takes a method; a second, stricter `RateLimiter` for credential/grant writes. Still 404 for anything unlisted.
-- MCP (`mcp/src/index.ts`, `config.ts`): verify the forwarded JWT (copied verifier; add `jose`), `buildServer(principal)` calls resolve once per request and registers only tools whose connector resolved; `brave.ts`/`weather.ts`/`plex.ts` take the key/fields as a parameter instead of reading `config`. Gateway's `/mcp` route forwards the bearer.
+- MCP (`mcp/src/index.ts`, `config.ts`): verify the gateway's internal token (`docs/phase4-api.md` §3.3; add `jose`), `buildServer(principal)` calls resolve once per request and registers only tools whose connector resolved; `brave.ts`/`weather.ts`/`plex.ts` take the key/fields as a parameter instead of reading `config`. Gateway's `/mcp` route sends an internal token from accounts instead of the phone's.
 - Migration: `seed:owner` extension imports `BRAVE_API_KEY`, `PIRATE_WEATHER_API_KEY`, `PLEX_*` from env. Removing them from compose/`.env.example`/README is a **separate follow-up commit** after the deployed import is verified.
+- `keys:reencrypt` CLI: re-encrypts rows from the previous master key to the current one (`docs/phase4-api.md` §8). Small; needed before the first master-key rotation.
 
 ### WP-4 — Grants (after WP-3)
 - Accounts: `POST /grants` (owner + `api_key` credential only; schema has no FK path to OAuth rows), `DELETE /grants/{id}`, `GET /grants` (own grants + known principals). Wildcard grantee. Anthropic grants trigger VK re-pin (review item 4). Resolution order per phase4-plan §3 in one function used by both resolve and VK lookup.
@@ -87,8 +92,8 @@ Each WP is one Sonnet task, one branch and PR, conventional-prefix commits, type
 - `llm/GatewayChatClient.kt` `errorFor`: 403 → new `ChatException.NoModelAccess`, spoken as "You don't have access to the assistant's language model yet."
 
 ### WP-6 — OAuth connect flow (after WP-3)
-- Accounts: `POST /connect/{connector}/start` → discover via RFC 9728 → RFC 8414 (try the MCP SDK's client auth helpers in `@modelcontextprotocol/sdk/client/auth.js` before writing our own; check what 1.32.1 exports), PKCE, `resource` indicator, signed single-use `state` (~10 min, hashed in `oauth_pending`). Internal `POST /internal/connect/callback` exchanges the code and stores tokens. Refresh inside a transaction with `pg_advisory_xact_lock` per connection; refresh failure → status `needs_reconnect`. Never request Asterism's `admin` scope.
-- Gateway: public `GET /connect/callback` (calls accounts, then 302 to `APP_CONNECT_REDIRECT` with only `?status=ok|error`); public CIMD `GET /.well-known/samu-client.json` built from `PUBLIC_BASE_URL` (client_id = its own URL, `redirect_uris` = the callback, `token_endpoint_auth_method: none`). Callback gets the write rate limiter.
+- Accounts: `POST /connect/{connector}/start` → discover via RFC 9728 → RFC 8414 (try the MCP SDK's client auth helpers in `@modelcontextprotocol/sdk/client/auth.js` before writing our own; check what 1.32.1 exports), PKCE, `resource` indicator, random, hashed, single-use `state` (~10 min, `OAuthPending`; `docs/phase4-api.md` §2). Internal `POST /internal/connect/callback` exchanges the code and stores tokens. Refresh inside a transaction with `pg_advisory_xact_lock` per connection; refresh failure → status `needs_reconnect`. Never request Asterism's `admin` scope.
+- Gateway: public `GET /connect/callback` (calls accounts, then 302 to `APP_CONNECT_REDIRECT` with only `?status=ok|error`); public CIMD `GET /oauth/client-metadata.json` built from `PUBLIC_BASE_URL` (client_id = its own URL, `redirect_uris` = the callback, `token_endpoint_auth_method: none`). Callback gets the write rate limiter.
 
 ### WP-7 — MCP upstream client + Constellation (after WP-6)
 - Catalog entry `constellation` (`oauth_mcp`, upstream URL from env placeholder, allowlist and policies from phase4-plan §5; `delete`/`move`/`copy`/`list_hosts` excluded).

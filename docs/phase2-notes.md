@@ -35,7 +35,7 @@ With thinking off, the model usually streams a short preamble ("I'll check the c
 - **The "telemetry" plugin** is Bifrost's local Prometheus metrics, not phoning home. Left as is.
 - **Governance needs the config store.** With `config_store.enabled: false`, the governance plugin fails to start. Use the default SQLite config store (on a persistent volume, which also keeps budget usage across restarts).
 - **Virtual keys must name provider keys by ID.** Give each provider key an explicit `id` and list it in the virtual key's `provider_configs[].key_ids`. `key_ids` doesn't accept key names (fatal at startup), and omitting it leaves the virtual key with no usable key (`no_key_supports_model`).
-- **Virtual key header:** `x-bf-vk`. Keys prefixed `sk-bf-` are also accepted in `Authorization`, but the gateway should send `x-bf-vk`.
+- **Virtual key header:** `x-bf-vk`. Keys prefixed `sk-bf-` are also accepted in `Authorization`, but the gateway should send `x-bf-vk`. (Later: the deployed gateway sends `authorization: Bearer <vk>`; Bifrost accepts both.)
 - **Unverified:** whether editing `config.json` (e.g. raising the budget) resets stored usage; whether an unclean shutdown loses recent usage.
 
 ### Prompt notes for later

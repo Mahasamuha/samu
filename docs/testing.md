@@ -2,12 +2,12 @@
 
 CI (`.github/workflows/checks.yml`) runs all of these on every push and pull request; `images.yml` runs it first.
 
-**gateway/ and mcp/** — `node:test` with `node:assert/strict`, no extra dependency. Tests live in `<unit>/test/*.test.ts`
+**gateway/, mcp/ and accounts/** — `node:test` with `node:assert/strict`, no extra dependency. Tests live in `<unit>/test/*.test.ts`
 and import from `../src/*.js`. `tsc -p test` (config in `test/tsconfig.json`) compiles `src` and `test` into the gitignored `build-test/`
 (Node's type stripping can't handle this code), then `node --test` runs the compiled files.
 
 ```
-cd gateway   # or mcp
+cd gateway   # or mcp, accounts
 pnpm test        # compile and run
 pnpm typecheck   # production and test code
 ```
@@ -44,10 +44,10 @@ cd app
 ./gradlew ktlintFormat    # auto-fix; run it twice, some rules only settle on the second pass
 ```
 
-**gateway/ and mcp/** — each unit has its own copy of `.oxlintrc.json`, `.prettierrc.json` and `.prettierignore`.
+**gateway/, mcp/ and accounts/** — each unit has its own copy of `.oxlintrc.json`, `.prettierrc.json` and `.prettierignore`.
 
 ```
-cd gateway   # or mcp
+cd gateway   # or mcp, accounts
 pnpm format:check   # prettier --check
 pnpm format         # prettier --write
 pnpm lint           # oxlint --type-aware src test

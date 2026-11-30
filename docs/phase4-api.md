@@ -39,7 +39,8 @@ Rate limits: *standard* is today's per-subject limiter (`RATE_LIMIT_PER_MINUTE`,
 
 ### Forwarding
 
-- To accounts and the MCP service, the gateway forwards the phone's `Authorization` header unchanged. Each service verifies it itself (§3). There is no principal header.
+- To accounts, the gateway forwards the phone's `Authorization` header unchanged; accounts verifies it itself (§3). There is no principal header.
+- To the MCP service, the gateway sends `Authorization: Bearer <internal token>` (§3.3) instead of the phone's token. It gets that token from accounts by exchanging the phone's token; the phone's token never reaches MCP and the gateway can't mint internal tokens.
 - To accounts it also sends `x-samu-service-token: <ACCOUNTS_GATEWAY_TOKEN>`.
 - Control routes keep their path: `GET /connectors` at the gateway is `GET /connectors` at accounts.
 - Responses: only `content-type` is forwarded from upstream (non-negotiable, unchanged). A 204 is passed through with no body.
@@ -125,7 +126,7 @@ Removes the principal's own API key (and its grants, by cascade) or OAuth connec
 ```
 
 - `grants`: only grants on the caller's own credentials. Grants made *to* the caller show up as `shared` in `/connectors`, not here.
-- `principals`: every known principal except the caller, for the grantee picker. `displayName` may be `null` (shown as "Unnamed user"; set with the CLI, §7).
+- `principals`: every known principal except the caller, for the grantee picker. `displayName` may be `null` (shown as "Unnamed user"; set with the CLI, §7). Display names are sanitised (control and format characters stripped). The app shows each principal's display name with a short id suffix (the first 6 characters of the id), so a display name can't impersonate someone else.
 
 ### `POST /grants`
 
@@ -180,9 +181,13 @@ Served with `cache-control: public, max-age=3600`.
 
 Accounts listens only on private networks (`control`, `resolve`, `llm`, `db`; topology in `docs/phase4-implementation.md`). Every request carries `x-samu-service-token`, compared in constant time against `ACCOUNTS_GATEWAY_TOKEN` or `ACCOUNTS_MCP_TOKEN`. Each token is allowed only its own routes below; anything else is 404, the same as an unknown route.
 
-Every route except the callback also requires the user's bearer token, verified with the same checks as the gateway (signature against the issuer's JWKS, `iss`, `aud` exact, `exp`). The verified `sub` is the principal; accounts upserts the principal row on every such request (§8). Failure: 401 `unauthorized`.
+Every gateway-caller route except the callback also requires the user's bearer token, verified with the same checks as the gateway (signature against the issuer's JWKS, `iss`, `aud` exact, `exp`). The verified `sub` is the principal; accounts upserts the principal row on every such request (§8). Failure: 401 `unauthorized`.
 
 Display names come from OIDC userinfo, not from the access token. When a principal's `ProfileCheckedAt` is null or older than 24 h, accounts calls the identity provider's `userinfo_endpoint` (from the issuer's discovery document, cached) with the user's bearer token, in the background: the request that triggered it never waits. It keeps only `name` (other profile claims are discarded, never stored or logged), sets `ProfileCheckedAt` whether or not it succeeds, and logs a failure at warning level without the token. A name set with the CLI is overwritten only by a non-empty userinfo `name`.
+
+### 3.0 Health
+
+`GET /healthz` on accounts is unauthenticated and returns `{ "status": "ok", "version": "…", "db": "ok" | "unavailable" }`. It answers even when the database is down (`db: "unavailable"`).
 
 ### 3.1 Gateway token
 
@@ -190,6 +195,7 @@ Display names come from OIDC userinfo, not from the access token. When a princip
 |---|---|
 | The control routes in §2 (`/connectors`, `/credentials/{connector}`, `/grants…`, `/connect/{connector}/start`) | Same paths, bodies and responses as §2 |
 | `GET /internal/virtual-key` | `{ "virtualKey": "sk-bf-…" }`, or 403 `no_model_access` |
+| `POST /internal/token-exchange` | User token required. Returns `{ "token", "expiresAt" }`: an internal token for the verified `sub` (§3.3) |
 | `POST /internal/connect/callback` | No user token. Body `{ "state", "code"? , "error"? }`. Response `{ "status": "ok" }` or `{ "status": "error", "reason": "…" }` |
 
 `GET /internal/virtual-key` resolves the `anthropic` connector for the principal (§4) and makes sure their VK exists, is active and is pinned to the resolved provider key, creating or re-pinning it if not. It is the only route that returns a VK value, and only the gateway can call it.
@@ -198,9 +204,12 @@ Callback reasons (logged by accounts, not shown to the user): `invalid_state` (u
 
 ### 3.2 MCP token
 
+MCP calls carry the MCP service token and the internal token MCP received from the gateway (§3.3), never a user token. The principal is the internal token's `sub`.
+
 | Method and path | Purpose |
 |---|---|
 | `POST /internal/resolve` | Credentials for this request's tools |
+| `GET /internal/signing-keys` | Public keys for verifying internal tokens (§3.3). No internal token needed |
 | `POST /internal/connections/{connector}/needs-reconnect` | The upstream rejected the principal's token; mark their connection. Response 204 |
 
 `POST /internal/resolve` request:
@@ -247,6 +256,22 @@ Response 200. Connectors that don't resolve, or whose OAuth refresh failed, are 
 - Accounts logs `{ event: "resolve", principalId, connector, credentialId }` per resolved connector, never a secret.
 
 The MCP service holds nothing past the request. It caches nothing from this response except the upstream `tools/list` definitions (keyed by principal + connector, never tokens).
+
+### 3.3 Internal token and signing keys
+
+Accounts mints the internal token the MCP service uses; the gateway only obtains and passes it on.
+
+- On each `/mcp` request the gateway calls `POST /internal/token-exchange` with the phone's token (verified by accounts like any user token). It caches the result per subject until 10 s before `expiresAt`, so most requests need no call. Accounts unreachable: 503 `accounts_unavailable`.
+- The token: header `alg: EdDSA` (Ed25519), `kid`; claims `iss: "samu-accounts"`, `aud: "samu-internal"`, `sub` (the verified user subject), `iat`, `exp` = `iat` + 60 s, `jti` (random).
+- Verifiers (accounts on the MCP caller's routes, and MCP) require: known `kid`; now within that key's window; `exp` ≤ the key's `expiresAt`; exact `iss` and `aud`; `alg` EdDSA only; 30 s clock tolerance as for user tokens.
+- What each compromise gets: a gateway can obtain tokens only for people whose real tokens pass through it, as it already sees those tokens; an MCP container gets 60 s tokens that neither the public gateway nor accounts' gateway-caller routes accept.
+
+Signing keys:
+
+- Accounts generates an Ed25519 key pair in memory at startup and every 7 days; each key is valid 9 days from creation (`NotBefore` = creation, `ExpiresAt` = +9 d). The private key is never written to disk, logged or sent. Signing uses the newest key.
+- Accounts stores each public half in `SigningKeys` (§8) when it creates it, so keys from before a restart still verify until they expire. Expired rows are deleted by the hourly cleanup.
+- `GET /internal/signing-keys` (MCP token; no user or internal token): `{ "keys": [JWK with kid, plus notBefore and expiresAt] }` for keys whose window includes now. MCP caches it for 5 minutes and refetches once on an unknown `kid`.
+- A restart creates a new key; earlier keys stay valid until they expire, which matters only for tokens minted in the last minute.
 
 ## 4. Virtual keys and the Anthropic credential
 
@@ -331,7 +356,7 @@ The existing gateway errors gain a `reason` in WP-2; their `code` and `message` 
 
 In the container: `docker compose exec [-it] accounts node dist/cli/<name>.js …` (`seedOwner`, `principalName`, `principalList`); the image has no pnpm. In a checkout, `pnpm run <script> -- …`. Inputs come from env or a prompt, never from arguments that land in shell history, and are never logged.
 
-- `seed:owner -- --sub <sub>`: creates the owner principal; imports `SEED_ANTHROPIC_API_KEY` as their `anthropic` credential with a new Bifrost provider key holding the literal value (`anthropic-<credential id>`; the config-defined key is an `env.` reference and must not be adopted), and adopts the existing VK (`SEED_BIFROST_VIRTUAL_KEY_ID`, `SEED_BIFROST_VIRTUAL_KEY`), budget and spend included, re-pinned to the new provider key. In WP-3 it also imports `SEED_BRAVE_API_KEY`, `SEED_PIRATE_WEATHER_API_KEY` and `SEED_PLEX_*`. Idempotent: rerunning replaces credentials and doesn't duplicate rows.
+- `seed:owner -- --sub <sub>`: creates the owner principal; imports `SEED_ANTHROPIC_API_KEY` as their `anthropic` credential with a new Bifrost provider key holding the literal value (`anthropic-<credential id>`; the config-defined key is an `env.` reference and must not be adopted), and adopts the existing VK (`SEED_BIFROST_VIRTUAL_KEY_ID`, `SEED_BIFROST_VIRTUAL_KEY`), budget and spend included, re-pinned to the new provider key. In WP-3 it also imports `SEED_BRAVE_API_KEY`, `SEED_PIRATE_WEATHER_API_KEY` and `SEED_PLEX_*`. Idempotent: rerunning reuses the existing provider key and only re-pins the virtual key; it doesn't duplicate rows. Changing the key's value is `PUT /credentials/anthropic` (WP-3).
 - `principal:name -- --id <principal id> --name <display name>`: sets a display name, for when userinfo has none.
 - `principal:list`: ids, display names, last seen. No subjects.
 
@@ -399,6 +424,14 @@ Refresh runs inside a transaction holding `pg_advisory_xact_lock` on the connect
 
 Expired rows are deleted on startup and hourly.
 
+**`SigningKeys`** (public keys only)
+| Column | Type | Notes |
+|---|---|---|
+| `Kid` | `text` PK | Written by accounts when it creates a signing key |
+| `PublicJwk` | `jsonb` not null | Ed25519 public key (`kty: OKP`, `crv: Ed25519`, `x`) |
+| `NotBefore`, `ExpiresAt` | `timestamp` not null | Window ≤ 9 days |
+| `CreatedAt` | `timestamp` not null | |
+
 **`VirtualKeys`**
 | Column | Type | Notes |
 |---|---|---|
@@ -410,7 +443,7 @@ Expired rows are deleted on startup and hourly.
 
 ### Encryption
 
-AES-256-GCM with a random 96-bit nonce. The associated data is `<table>|<row owner principal id>|<connector id or "">`, so a ciphertext copied to another row, or another table, fails to decrypt. `ACCOUNTS_MASTER_KEY` holds the current key (base64, 32 bytes) and `ACCOUNTS_MASTER_KEY_VERSION` its version. Rotation: start with the new key and version (the old version + 1) plus the old key as `ACCOUNTS_MASTER_KEY_PREVIOUS`, whose version is taken to be the current one minus 1; a CLI command re-encrypts the remaining rows, after which the old key is removed.
+AES-256-GCM with a random 96-bit nonce. The associated data is `<table>|<row owner principal id>|<connector id or "">`, so a ciphertext copied to another row, or another table, fails to decrypt. `ACCOUNTS_MASTER_KEY` holds the current key (base64, 32 bytes) and `ACCOUNTS_MASTER_KEY_VERSION` its version. Rotation: start with the new key and version (the old version + 1) plus the old key as `ACCOUNTS_MASTER_KEY_PREVIOUS`, whose version is taken to be the current one minus 1; a CLI command (`keys:reencrypt`, planned, not yet built) re-encrypts the remaining rows, after which the old key is removed.
 
 ## 9. Configuration
 
@@ -418,6 +451,8 @@ Placeholders go in `deploy/*.env.example`; real values stay in `deploy/local/`.
 
 **Gateway** (added): `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`, `PUBLIC_BASE_URL`, `APP_CONNECT_REDIRECT` (default above), `RATE_LIMIT_WRITE_PER_MINUTE`, `RATE_LIMIT_WRITE_BURST`, `LOG_BODY_SUBJECTS` (subjects whose bodies may be logged, comma-separated; unset logs none, debug mode included). Removed in WP-2: `UPSTREAM_VIRTUAL_KEY`.
 
-**Accounts**: `PORT`, `DATABASE_HOST`, `DATABASE_PORT` (default 5432), `DATABASE_USER`, `DATABASE_NAME`, `DATABASE_PASSWORD_FILE` (a compose secret shared with Postgres, read per connection), `ACCOUNTS_MASTER_KEY`, `ACCOUNTS_MASTER_KEY_VERSION`, `ACCOUNTS_MASTER_KEY_PREVIOUS` (rotation only), `ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN`, `ISSUER_URL`, `JWKS_URL` (optional), `AUDIENCE`, `PUBLIC_BASE_URL`, `BIFROST_ADMIN_URL`, `BIFROST_ADMIN_USER`, `BIFROST_ADMIN_PASSWORD` (from `local/bifrost-admin.env`, an env file shared with Bifrost, whose `auth_config` reads it as `env.BIFROST_ADMIN_PASSWORD`; Bifrost can't read a secret file), `DEFAULT_BUDGET_USD`, `DEFAULT_BUDGET_RESET`, `ALLOWED_MODELS`, `CONSTELLATION_MCP_URL` (optional), plus the `SEED_*` values while seeding.
+**Accounts**: `PORT`, `DATABASE_HOST`, `DATABASE_PORT` (default 5432), `DATABASE_USER`, `DATABASE_NAME`, `DATABASE_PASSWORD_FILE` (a compose secret shared with Postgres, read per connection), `ACCOUNTS_MASTER_KEY`, `ACCOUNTS_MASTER_KEY_VERSION`, `ACCOUNTS_MASTER_KEY_PREVIOUS` (rotation only), `ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN`, `ISSUER_URL`, `JWKS_URL` (optional), `AUDIENCE`, `PUBLIC_BASE_URL`, `BIFROST_ADMIN_URL`, `BIFROST_ADMIN_USER`, `BIFROST_ADMIN_PASSWORD` (from `local/bifrost-admin.env`, an env file shared with Bifrost, whose `auth_config` reads it as `env.BIFROST_ADMIN_PASSWORD`; Bifrost can't read a secret file), `DEFAULT_BUDGET_USD`, `DEFAULT_BUDGET_RESET`, `ALLOWED_MODELS`, `DATABASE_POOL_MAX` (optional, default 10), `CONSTELLATION_MCP_URL` (optional), plus the `SEED_*` values while seeding.
 
-**MCP** (added): `ACCOUNTS_URL`, `ACCOUNTS_MCP_TOKEN`, `ISSUER_URL`, `JWKS_URL` (optional), `AUDIENCE`. Removed after the WP-3 import is verified: `BRAVE_API_KEY`, `PIRATE_WEATHER_API_KEY`, `PLEX_*`.
+`PUBLIC_BASE_URL` and `CONSTELLATION_MCP_URL` must be https.
+
+**MCP** (added): `ACCOUNTS_URL`, `ACCOUNTS_MCP_TOKEN`. No identity-provider settings: MCP verifies only internal tokens. Removed after the WP-3 import is verified: `BRAVE_API_KEY`, `PIRATE_WEATHER_API_KEY`, `PLEX_*`.
