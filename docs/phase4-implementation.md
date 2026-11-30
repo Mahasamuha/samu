@@ -41,7 +41,7 @@ Accounts is not on `tools`; MCP is not on `llm` or `db`.
 ## Verification tasks (before the dependent WP)
 
 - **V1 — Bifrost admin API on the deployed version** — done 2026-11-30, results and WP-2 consequences in `docs/phase4-notes.md` (v2.3.1 in `deploy/compose.yaml` at kickoff; blocks WP-2). On the workstation dev stack (`compose.build.yaml`), confirm: create an Anthropic provider key via API; create a VK with chosen `value`, `provider_configs[].key_ids`, `allowed_models`, budget; update a VK's `key_ids`; read VK spend. Also whether API-made changes survive restart when `config.json` is mounted read-only (config store in `bifrost-data`), and whether config-file entries get re-applied over them. Record in `docs/phase4-notes.md`. If VK `value` can't be chosen, accounts stores the generated one.
-- **V2 — token claims** (blocks WP-2 display name). Decode an access token from the phone; note whether `name`/`preferred_username` is present. Record in phase4-notes.
+- **V2 — token claims** — done 2026-11-30: no name claim; display names come from userinfo (`docs/phase4-notes.md`). Decode an access token from the phone; note whether `name`/`preferred_username` is present. Record in phase4-notes.
 
 ## Work packages
 
@@ -64,7 +64,7 @@ Each WP is one Sonnet task, one branch and PR, conventional-prefix commits, type
 - `.github/workflows/images.yml`: add `accounts` to the matrix (`mahasamuha/samu-accounts`) with smoke env; healthz must not need the DB to be up (report db status separately or lazily connect).
 
 ### WP-2 — Principals + per-principal virtual keys (after WP-1, V1)
-- Accounts: principal upsert on every verified request (display name from V2 result). `src/bifrost.ts` admin client (shapes from V1). `src/catalog.ts` with the five entries from phase4-plan §5 (fields per `api_key` connector, e.g. Plex: `token`, `url`, `tls_name`, `music_section`).
+- Accounts: principal upsert on every verified request; display name from userinfo in the background (`docs/phase4-api.md` §3). `src/bifrost.ts` admin client (shapes from V1). `src/catalog.ts` with the five entries from phase4-plan §5 (fields per `api_key` connector, e.g. Plex: `token`, `url`, `tls_name`, `music_section`).
 - Internal `GET /internal/virtual-key` (gateway token + user JWT): resolve the `anthropic` credential (own → grant → wildcard), ensure the VK exists and is pinned to that provider key with the default budget, return the VK value. None → 404 `no_model_access`.
 - Seed CLI (`pnpm run seed:owner -- --sub <sub>`): creates the owner principal, imports the current Anthropic key as their credential and provider key, adopts the existing VK and budget. Run inside the container; values from env once, never logged.
 - Gateway (`gateway/src/index.ts`, `config.ts`, `proxy.ts`): `/v1/responses` looks up VK via accounts with a 60 s in-memory cache keyed by sub, dropped on an upstream 401/403; no VK → 403 with `reason: "no_model_access"` (`docs/phase4-api.md` §1, §6). Add `reason` to the existing errors. Remove `UPSTREAM_VIRTUAL_KEY` (config, `gateway.env.example`, workflow smoke env). Add `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`.
@@ -82,6 +82,7 @@ Each WP is one Sonnet task, one branch and PR, conventional-prefix commits, type
 
 ### WP-5 — App: connections + grants screens (after WP-K contract; finishes after WP-4 deploy)
 - New `app/.../accounts/AccountsClient.kt` (HttpURLConnection + `org.json`, like `remote/McpClient.kt`; bearer from `AuthManager.freshAccessToken()`, gateway from the `AssistantApp.gateways` function, as `McpClient` does).
+- `AuthManager`: request `profile` alongside `openid offline_access` (V2); each person signs in again once.
 - `ConnectionsScreen.kt` composable reached from `MainActivity`'s setup screen: row per connector with status; write-only paste fields (multi-field for Plex); "shared by <name>" + act-as-owner warning; grant screen with principal picker, the warning inside the confirm dialog.
 - `llm/GatewayChatClient.kt` `errorFor`: 403 → new `ChatException.NoModelAccess`, spoken as "You don't have access to the assistant's language model yet."
 

@@ -11,6 +11,8 @@ export const CLIENT_CLOSED = 499;
 export interface Upstream {
   url: string;
   headers: Record<string, string>;
+  /** Called when upstream answers 401 or 403, i.e. rejects the credentials the gateway attached. */
+  onRejected?: () => void;
 }
 
 /** Request headers passed through from the phone; everything else (notably its token) stays here. */
@@ -56,7 +58,12 @@ export async function forward(
     } catch (e) {
       if (abort.signal.aborted) return CLIENT_CLOSED;
       log("upstream_unreachable", { requestId, error: String(e) });
-      throw new HttpError(502, "Upstream unavailable");
+      throw new HttpError(
+        502,
+        "Upstream unavailable",
+        {},
+        "upstream_unavailable",
+      );
     }
 
     // Upstream auth failures are a server misconfiguration. Passed through, the phone would read them as its own token being rejected.
@@ -70,7 +77,13 @@ export async function forward(
         status: upstream.status,
         body,
       });
-      throw new HttpError(502, "Upstream rejected the request");
+      upstreamTarget.onRejected?.();
+      throw new HttpError(
+        502,
+        "Upstream rejected the request",
+        {},
+        "upstream_rejected",
+      );
     }
 
     const contentType =

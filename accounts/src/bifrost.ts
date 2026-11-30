@@ -1,0 +1,270 @@
+import type { Config } from "./config.js";
+
+/** Bifrost could not be reached, or answered with an error status. Messages never carry secrets. */
+export class BifrostError extends Error {
+  constructor(
+    readonly operation: string,
+    /** HTTP status, or undefined when no response came (network failure, timeout, unreadable body). */
+    readonly status: number | undefined,
+    detail: string,
+  ) {
+    super(
+      `Bifrost ${operation} failed${status === undefined ? "" : ` with ${status}`}: ${detail}`,
+    );
+    this.name = "BifrostError";
+  }
+}
+
+export interface BudgetSpec {
+  /** Dollars. */
+  maxLimit: number;
+  /** Bifrost duration, e.g. "1M". */
+  resetDuration: string;
+}
+
+export interface CreateProviderKey {
+  id: string;
+  name: string;
+  value: string;
+  models: string[];
+}
+
+export interface CreateVirtualKey {
+  name: string;
+  providerKeyIds: string[];
+  allowedModels: string[];
+  budget: BudgetSpec;
+}
+
+export interface UpdateVirtualKey {
+  providerKeyIds?: string[];
+  allowedModels?: string[];
+  isActive?: boolean;
+  budget?: BudgetSpec;
+}
+
+export interface VirtualKeyInfo {
+  id: string;
+  name: string;
+  isActive: boolean;
+  providerKeyIds: string[];
+  budgets: Array<{ maxLimit: number; currentUsage: number }>;
+}
+
+/** The slice of Bifrost's management API that accounts uses. An interface so the logic on top can be tested. */
+export interface BifrostAdmin {
+  createProviderKey(key: CreateProviderKey): Promise<void>;
+  deleteProviderKey(id: string): Promise<void>;
+  /** Returns the generated key value, which Bifrost only ever shows here. */
+  createVirtualKey(
+    key: CreateVirtualKey,
+  ): Promise<{ id: string; value: string }>;
+  updateVirtualKey(id: string, update: UpdateVirtualKey): Promise<void>;
+  getVirtualKey(id: string): Promise<VirtualKeyInfo>;
+}
+
+const PROVIDER = "anthropic";
+const REQUEST_TIMEOUT_MS = 10_000;
+/** Enough to see what Bifrost complained about; its error bodies can echo key values, which are redacted. */
+const DETAIL_LIMIT = 200;
+
+export interface BifrostClientOptions extends Pick<
+  Config,
+  "bifrostAdminUrl" | "bifrostAdminUser" | "bifrostAdminPassword"
+> {
+  fetchFn?: typeof fetch;
+}
+
+/**
+ * Bifrost's management API over HTTP Basic with the admin account. Request shapes and behavior were verified on
+ * v2.3.1 (docs/phase4-notes.md V1); `deleteProviderKey` was not.
+ */
+export class BifrostClient implements BifrostAdmin {
+  private readonly authorization: string;
+  private readonly fetchFn: typeof fetch;
+
+  constructor(private readonly options: BifrostClientOptions) {
+    this.authorization = `Basic ${Buffer.from(`${options.bifrostAdminUser}:${options.bifrostAdminPassword}`).toString("base64")}`;
+    this.fetchFn = options.fetchFn ?? fetch;
+  }
+
+  async createProviderKey(key: CreateProviderKey): Promise<void> {
+    await this.call(
+      "create provider key",
+      "POST",
+      `/providers/${PROVIDER}/keys`,
+      {
+        id: key.id,
+        name: key.name,
+        value: key.value,
+        models: key.models,
+        weight: 1,
+      },
+    );
+  }
+
+  async deleteProviderKey(id: string): Promise<void> {
+    await this.call(
+      "delete provider key",
+      "DELETE",
+      `/providers/${PROVIDER}/keys/${encodeURIComponent(id)}`,
+    );
+  }
+
+  async createVirtualKey(
+    key: CreateVirtualKey,
+  ): Promise<{ id: string; value: string }> {
+    const body = await this.call(
+      "create virtual key",
+      "POST",
+      "/governance/virtual-keys",
+      {
+        name: key.name,
+        is_active: true,
+        provider_configs: [
+          providerConfig(key.providerKeyIds, key.allowedModels),
+        ],
+        budgets: [budget(key.budget)],
+      },
+    );
+    const created = objectField(body, "virtual_key");
+    const id = created?.id;
+    const value = created?.value;
+    if (typeof id !== "string" || typeof value !== "string" || value === "")
+      throw new BifrostError(
+        "create virtual key",
+        undefined,
+        "response has no virtual key id and value",
+      );
+    return { id, value };
+  }
+
+  async updateVirtualKey(id: string, update: UpdateVirtualKey): Promise<void> {
+    const body: Record<string, unknown> = {};
+    if (update.isActive !== undefined) body.is_active = update.isActive;
+    if (update.providerKeyIds)
+      body.provider_configs = [
+        providerConfig(update.providerKeyIds, update.allowedModels),
+      ];
+    if (update.budget) body.budgets = [budget(update.budget)];
+    await this.call(
+      "update virtual key",
+      "PUT",
+      `/governance/virtual-keys/${encodeURIComponent(id)}`,
+      body,
+    );
+  }
+
+  async getVirtualKey(id: string): Promise<VirtualKeyInfo> {
+    const body = await this.call(
+      "get virtual key",
+      "GET",
+      `/governance/virtual-keys/${encodeURIComponent(id)}`,
+    );
+    const key = objectField(body, "virtual_key");
+    if (!key || typeof key.id !== "string")
+      throw new BifrostError(
+        "get virtual key",
+        undefined,
+        "response has no virtual key",
+      );
+    const configs = Array.isArray(key.provider_configs)
+      ? (key.provider_configs as Array<Record<string, unknown>>)
+      : [];
+    const budgets = Array.isArray(key.budgets)
+      ? (key.budgets as Array<Record<string, unknown>>)
+      : [];
+    return {
+      id: key.id,
+      name: typeof key.name === "string" ? key.name : "",
+      isActive: key.is_active === true,
+      providerKeyIds: configs.flatMap((config) =>
+        Array.isArray(config.key_ids)
+          ? config.key_ids.filter((k): k is string => typeof k === "string")
+          : Array.isArray(config.keys)
+            ? (config.keys as Array<Record<string, unknown>>)
+                .map((k) => k.key_id ?? k.id)
+                .filter((k): k is string => typeof k === "string")
+            : [],
+      ),
+      budgets: budgets.map((b) => ({
+        maxLimit: Number(b.max_limit ?? 0),
+        currentUsage: Number(b.current_usage ?? 0),
+      })),
+    };
+  }
+
+  private async call(
+    operation: string,
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<unknown> {
+    let response: Response;
+    try {
+      response = await this.fetchFn(
+        `${this.options.bifrostAdminUrl}/api${path}`,
+        {
+          method,
+          headers: {
+            authorization: this.authorization,
+            ...(body === undefined
+              ? {}
+              : { "content-type": "application/json" }),
+          },
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        },
+      );
+    } catch (e) {
+      // Name and system error code only: fetch's message can include the request URL.
+      const code = (e instanceof Error ? e.cause : undefined) as
+        { code?: unknown } | undefined;
+      throw new BifrostError(
+        operation,
+        undefined,
+        `${e instanceof Error ? e.name : "network error"}${typeof code?.code === "string" ? ` ${code.code}` : ""}`,
+      );
+    }
+    const text = await response.text().catch(() => "");
+    if (!response.ok)
+      throw new BifrostError(operation, response.status, redact(text));
+    if (text === "") return undefined;
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new BifrostError(operation, undefined, "response is not JSON");
+    }
+  }
+}
+
+function providerConfig(keyIds: string[], allowedModels?: string[]) {
+  return {
+    provider: PROVIDER,
+    weight: 1,
+    ...(allowedModels ? { allowed_models: allowedModels } : {}),
+    key_ids: keyIds,
+  };
+}
+
+function budget(spec: BudgetSpec) {
+  return { max_limit: spec.maxLimit, reset_duration: spec.resetDuration };
+}
+
+function objectField(
+  body: unknown,
+  name: string,
+): Record<string, unknown> | undefined {
+  if (typeof body !== "object" || body === null) return undefined;
+  const value = (body as Record<string, unknown>)[name];
+  return typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function redact(text: string): string {
+  return text
+    .replace(/sk-[\w-]+/g, "sk-<redacted>")
+    .replace(/"value"\s*:\s*"[^"]*"/g, '"value":"<redacted>"')
+    .slice(0, DETAIL_LIMIT);
+}

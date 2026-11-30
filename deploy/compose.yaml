@@ -11,6 +11,7 @@ services:
     environment:
       UPSTREAM_URL: http://bifrost:8080
       MCP_URL: http://mcp:8080
+      ACCOUNTS_URL: http://accounts:8080
       PORT: "8080"
     ports:
       # Only the reverse proxy should reach the gateway. Keep it on loopback unless the proxy runs elsewhere.
@@ -27,6 +28,7 @@ services:
     depends_on:
       - bifrost
       - mcp
+      - accounts
     # A stopped Bifrost or MCP container stops resolving; Docker's DNS then forwards the name upstream, and the
     # default 5 s resolver timeout made every request to it hang that long before a 502. One 1 s try instead.
     # Replacing the options drops Docker's defaults, so edns0 is set again.
@@ -71,7 +73,10 @@ services:
   accounts:
     image: mahasamuha/samu-accounts:${IMAGE_TAG:-latest}
     restart: unless-stopped
-    env_file: local/accounts.env
+    # bifrost-admin.env holds the one admin password, shared with Bifrost (which reads it as env.BIFROST_ADMIN_PASSWORD).
+    env_file:
+      - local/accounts.env
+      - local/bifrost-admin.env
     environment:
       PORT: "8080"
       DATABASE_HOST: postgres
@@ -121,7 +126,9 @@ services:
   bifrost:
     image: maximhq/bifrost:v2.3.1
     restart: unless-stopped
-    env_file: local/bifrost.env
+    env_file:
+      - local/bifrost.env
+      - local/bifrost-admin.env
     volumes:
       # Config store (virtual keys, budget usage) and cost logs; must persist across restarts.
       - bifrost-data:/app/data

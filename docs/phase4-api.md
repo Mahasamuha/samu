@@ -182,6 +182,8 @@ Accounts listens only on private networks (`control`, `resolve`, `llm`, `db`; to
 
 Every route except the callback also requires the user's bearer token, verified with the same checks as the gateway (signature against the issuer's JWKS, `iss`, `aud` exact, `exp`). The verified `sub` is the principal; accounts upserts the principal row on every such request (§8). Failure: 401 `unauthorized`.
 
+Display names come from OIDC userinfo, not from the access token. When a principal's `ProfileCheckedAt` is null or older than 24 h, accounts calls the identity provider's `userinfo_endpoint` (from the issuer's discovery document, cached) with the user's bearer token, in the background: the request that triggered it never waits. It keeps only `name` (other profile claims are discarded, never stored or logged), sets `ProfileCheckedAt` whether or not it succeeds, and logs a failure at warning level without the token. A name set with the CLI is overwritten only by a non-empty userinfo `name`.
+
 ### 3.1 Gateway token
 
 | Method and path | Purpose |
@@ -248,10 +250,11 @@ The MCP service holds nothing past the request. It caches nothing from this resp
 
 ## 4. Virtual keys and the Anthropic credential
 
+- Creating, re-pinning or deactivating a principal's VK runs under `pg_advisory_xact_lock` on the principal, so two concurrent first requests can't create two VKs.
 - One Bifrost virtual key per principal, created on their first `GET /internal/virtual-key` that resolves `anthropic`, with the default budget (`DEFAULT_BUDGET_USD`, `DEFAULT_BUDGET_RESET`) and the model allowlist (`ALLOWED_MODELS`).
 - The principal's own `anthropic` credential becomes a Bifrost provider key, and their VK's `key_ids` is pinned to it. A grantee's VK is pinned to the owner's provider key. Budget and spend stay on each person's own VK.
 - **Re-pin is synchronous.** Setting or deleting an `anthropic` credential, and creating or revoking an `anthropic` grant, recomputes resolution for every affected principal (the owner, explicit grantees, and all principals for a wildcard) and updates their VKs before the route responds. A principal who no longer resolves has their VK deactivated in Bifrost (`is_active: false`), not deleted, so spend history stays. A deactivated VK fails at Bifrost, the gateway drops its cache entry (§2), and the next request gets 403 `no_model_access`.
-- Bifrost admin calls (verified in V1, `docs/phase4-notes.md`): HTTP Basic with the admin user; provider keys `POST /api/providers/anthropic/keys` with id `anthropic-<credential id>`; VKs `POST /api/governance/virtual-keys` and `PUT /api/governance/virtual-keys/{id}` (`provider_configs[].key_ids`, `is_active`, `budgets`). Bifrost generates the VK value and returns it only on create; accounts stores it encrypted. Never use an empty `key_ids` for "no access": Bifrost answers 400, not 403.
+- Bifrost admin calls (verified in V1, `docs/phase4-notes.md`): HTTP Basic with the admin user (`BIFROST_ADMIN_USER`, `BIFROST_ADMIN_PASSWORD`); provider keys `POST /api/providers/anthropic/keys` with id `anthropic-<credential id>`; VKs `POST /api/governance/virtual-keys` and `PUT /api/governance/virtual-keys/{id}` (`provider_configs[].key_ids`, `is_active`, `budgets`). Bifrost generates the VK value and returns it only on create; accounts stores it encrypted. Never use an empty `key_ids` for "no access": Bifrost answers 400, not 403.
 
 ## 5. Connector catalog
 
@@ -317,15 +320,19 @@ Initial entries:
 | `upstream_discovery_failed` | 502 | connect start | |
 | `accounts_unavailable` | 503 | gateway, routes that call accounts | |
 | `identity_provider_unavailable` | 503 | all bearer routes | Today's 503 when the JWKS can't be fetched, now with a reason |
+| `upstream_unavailable` | 502 | gateway | Bifrost or the MCP service unreachable |
+| `upstream_rejected` | 502 | gateway | Bifrost or MCP answered 401/403 to the credentials the gateway attached; on `/v1/responses` it also drops the cached virtual key |
+| `bifrost_unavailable` | 502 | accounts | The Bifrost admin API failed. The gateway reports any non-403 accounts failure as 503 `accounts_unavailable` |
+| `internal_error` | 500 | all | Unexpected error, logged with a request id |
 
 The existing gateway errors gain a `reason` in WP-2; their `code` and `message` don't change, so the app keeps working unchanged until WP-5.
 
 ## 7. CLI (accounts container)
 
-Run with `docker compose exec accounts pnpm run <script> -- …`. Inputs come from env or a prompt, never from arguments that land in shell history, and are never logged.
+In the container: `docker compose exec [-it] accounts node dist/cli/<name>.js …` (`seedOwner`, `principalName`, `principalList`); the image has no pnpm. In a checkout, `pnpm run <script> -- …`. Inputs come from env or a prompt, never from arguments that land in shell history, and are never logged.
 
-- `seed:owner -- --sub <sub>`: creates the owner principal; imports `SEED_ANTHROPIC_API_KEY` as their `anthropic` credential, adopting the existing Bifrost provider key and VK (`SEED_BIFROST_PROVIDER_KEY_ID`, `SEED_BIFROST_VIRTUAL_KEY_ID`, `SEED_BIFROST_VIRTUAL_KEY`), budget and spend included. In WP-3 it also imports `SEED_BRAVE_API_KEY`, `SEED_PIRATE_WEATHER_API_KEY` and `SEED_PLEX_*`. Idempotent: rerunning replaces credentials and doesn't duplicate rows.
-- `principal:name -- --id <principal id> --name <display name>`: sets a display name, for when the token carries none (verification V2).
+- `seed:owner -- --sub <sub>`: creates the owner principal; imports `SEED_ANTHROPIC_API_KEY` as their `anthropic` credential with a new Bifrost provider key holding the literal value (`anthropic-<credential id>`; the config-defined key is an `env.` reference and must not be adopted), and adopts the existing VK (`SEED_BIFROST_VIRTUAL_KEY_ID`, `SEED_BIFROST_VIRTUAL_KEY`), budget and spend included, re-pinned to the new provider key. In WP-3 it also imports `SEED_BRAVE_API_KEY`, `SEED_PIRATE_WEATHER_API_KEY` and `SEED_PLEX_*`. Idempotent: rerunning replaces credentials and doesn't duplicate rows.
+- `principal:name -- --id <principal id> --name <display name>`: sets a display name, for when userinfo has none.
 - `principal:list`: ids, display names, last seen. No subjects.
 
 ## 8. Database schema (Postgres, Drizzle)
@@ -339,7 +346,8 @@ API keys and OAuth connections are separate tables, and `Grants` references only
 |---|---|---|
 | `Id` | `uuid` PK | `gen_random_uuid()` |
 | `Subject` | `text` unique, not null | Identity provider `sub` |
-| `DisplayName` | `text` null | From the `name` or `preferred_username` claim when present; else the CLI |
+| `DisplayName` | `text` null | The `name` claim from the identity provider's userinfo endpoint (the app requests `profile`); else set with the CLI |
+| `ProfileCheckedAt` | `timestamp` null | Last userinfo attempt; refreshed when null or older than 24 h |
 | `CreatedAt`, `LastSeenAt` | `timestamp` not null | |
 
 **`ApiKeyCredentials`**
@@ -410,6 +418,6 @@ Placeholders go in `deploy/*.env.example`; real values stay in `deploy/local/`.
 
 **Gateway** (added): `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`, `PUBLIC_BASE_URL`, `APP_CONNECT_REDIRECT` (default above), `RATE_LIMIT_WRITE_PER_MINUTE`, `RATE_LIMIT_WRITE_BURST`, `LOG_BODY_SUBJECTS` (subjects whose bodies may be logged, comma-separated; unset logs none, debug mode included). Removed in WP-2: `UPSTREAM_VIRTUAL_KEY`.
 
-**Accounts**: `PORT`, `DATABASE_HOST`, `DATABASE_PORT` (default 5432), `DATABASE_USER`, `DATABASE_NAME`, `DATABASE_PASSWORD_FILE` (a compose secret shared with Postgres, read per connection), `ACCOUNTS_MASTER_KEY`, `ACCOUNTS_MASTER_KEY_VERSION`, `ACCOUNTS_MASTER_KEY_PREVIOUS` (rotation only), `ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN`, `ISSUER_URL`, `JWKS_URL` (optional), `AUDIENCE`, `PUBLIC_BASE_URL`, `BIFROST_ADMIN_URL`, `BIFROST_ADMIN_USER`, `BIFROST_ADMIN_PASSWORD_FILE` (a compose secret; Bifrost's `auth_config` reads the same password from its env), `DEFAULT_BUDGET_USD`, `DEFAULT_BUDGET_RESET`, `ALLOWED_MODELS`, `CONSTELLATION_MCP_URL` (optional), plus the `SEED_*` values while seeding.
+**Accounts**: `PORT`, `DATABASE_HOST`, `DATABASE_PORT` (default 5432), `DATABASE_USER`, `DATABASE_NAME`, `DATABASE_PASSWORD_FILE` (a compose secret shared with Postgres, read per connection), `ACCOUNTS_MASTER_KEY`, `ACCOUNTS_MASTER_KEY_VERSION`, `ACCOUNTS_MASTER_KEY_PREVIOUS` (rotation only), `ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN`, `ISSUER_URL`, `JWKS_URL` (optional), `AUDIENCE`, `PUBLIC_BASE_URL`, `BIFROST_ADMIN_URL`, `BIFROST_ADMIN_USER`, `BIFROST_ADMIN_PASSWORD` (from `local/bifrost-admin.env`, an env file shared with Bifrost, whose `auth_config` reads it as `env.BIFROST_ADMIN_PASSWORD`; Bifrost can't read a secret file), `DEFAULT_BUDGET_USD`, `DEFAULT_BUDGET_RESET`, `ALLOWED_MODELS`, `CONSTELLATION_MCP_URL` (optional), plus the `SEED_*` values while seeding.
 
 **MCP** (added): `ACCOUNTS_URL`, `ACCOUNTS_MCP_TOKEN`, `ISSUER_URL`, `JWKS_URL` (optional), `AUDIENCE`. Removed after the WP-3 import is verified: `BRAVE_API_KEY`, `PIRATE_WEATHER_API_KEY`, `PLEX_*`.

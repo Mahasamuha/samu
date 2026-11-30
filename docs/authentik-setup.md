@@ -18,7 +18,7 @@ Applications → Providers → Create → **OAuth2/OpenID Provider**:
 | Signing key | An RSA certificate (tokens must be asymmetrically signed; the gateway rejects HS256) |
 | Access token validity | `minutes=10` |
 | Refresh token validity | `days=60` |
-| Scopes | `openid`, plus `offline_access` so a refresh token is issued **(verify: newer Authentik versions only issue refresh tokens with `offline_access`)** |
+| Scopes | `openid`, `profile` (phase 4: accounts reads the display name from userinfo), plus `offline_access` so a refresh token is issued **(verify: newer Authentik versions only issue refresh tokens with `offline_access`)** |
 | Issuer mode | Per provider (based on the application slug) |
 | Subject mode | Based on the user's hashed ID (the default). The gateway only needs `sub` to be stable, for rate limiting and logs; hashed keeps usernames and emails out of the logs. |
 | Grant types | Authorization code (with PKCE) and refresh token only, if the version lets you restrict them. Not the implicit grant, client credentials, device code, or password. (The "implicit consent" *authorization flow* is fine: it only skips the consent screen.) |

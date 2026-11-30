@@ -68,7 +68,8 @@ jobs:
               -e JWKS_URL=https://issuer.invalid/jwks
               -e AUDIENCE=smoke
               -e UPSTREAM_URL=http://127.0.0.1:9
-              -e UPSTREAM_VIRTUAL_KEY=smoke
+              -e ACCOUNTS_URL=http://127.0.0.1:9
+              -e ACCOUNTS_GATEWAY_TOKEN=smoke
           - name: mcp
             image: mahasamuha/samu-mcp
             # Repo root, so the image can include capabilities/ and skills/.
@@ -95,6 +96,8 @@ jobs:
               -e AUDIENCE=smoke
               -e PUBLIC_BASE_URL=https://gateway.invalid
               -e BIFROST_ADMIN_URL=http://127.0.0.1:9
+              -e BIFROST_ADMIN_USER=smoke
+              -e BIFROST_ADMIN_PASSWORD=smoke
               -e DEFAULT_BUDGET_USD=1
               -e DEFAULT_BUDGET_RESET=1M
               -e ALLOWED_MODELS=smoke

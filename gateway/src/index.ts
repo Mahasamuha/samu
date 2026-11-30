@@ -11,6 +11,7 @@ import { HttpError } from "./errors.js";
 import { BodyLog, DebugSwitch, log } from "./logging.js";
 import { forward, type Upstream } from "./proxy.js";
 import { RateLimiter } from "./rateLimit.js";
+import { VirtualKeyResolver } from "./virtualKey.js";
 
 const config = loadConfig();
 const verifier = new TokenVerifier(config);
@@ -18,6 +19,11 @@ const limiter = new RateLimiter(
   config.rateLimit.perMinute,
   config.rateLimit.burst,
 );
+const virtualKeys = new VirtualKeyResolver({
+  accountsUrl: config.accountsUrl,
+  serviceToken: config.accountsGatewayToken,
+});
+const bodySubjects = new Set(config.logBodySubjects);
 const debug = new DebugSwitch(config.debugDurationMs);
 const bodyLog = new BodyLog(
   config.logDir,
@@ -27,17 +33,35 @@ const bodyLog = new BodyLog(
 );
 await bodyLog.init();
 
+// What a route needs to build its upstream request once the caller is authenticated.
+interface RouteContext {
+  subject: string;
+  authorization: string;
+}
+
 // The only routes: GET /healthz and the POST routes below, each forwarded to its private upstream.
 // Everything else is 404. Routes are added deliberately and recorded in docs/plan.md.
-const ROUTES: Record<string, () => Upstream | undefined> = {
-  // The LLM gateway, with the phone's virtual key attached here.
-  "/v1/responses": () => ({
-    url: `${config.upstreamUrl}/v1/responses`,
-    headers: { authorization: `Bearer ${config.upstreamVirtualKey}` },
-  }),
+const ROUTES: Record<
+  string,
+  { enabled: boolean; upstream: (context: RouteContext) => Promise<Upstream> }
+> = {
+  // The LLM gateway, with the caller's own virtual key (from accounts) attached here.
+  "/v1/responses": {
+    enabled: true,
+    upstream: async (context) => ({
+      url: `${config.upstreamUrl}/v1/responses`,
+      headers: {
+        authorization: `Bearer ${await virtualKeys.get(context.subject, context.authorization)}`,
+      },
+      onRejected: () => virtualKeys.drop(context.subject),
+    }),
+  },
   // The MCP server (remote tools). No key: it is reachable only from here.
-  "/mcp": () =>
-    config.mcpUrl ? { url: `${config.mcpUrl}/mcp`, headers: {} } : undefined,
+  "/mcp": {
+    enabled: config.mcpUrl !== undefined,
+    upstream: () =>
+      Promise.resolve({ url: `${config.mcpUrl}/mcp`, headers: {} }),
+  },
 };
 
 async function handle(
@@ -59,8 +83,9 @@ async function handle(
   let request: unknown;
   let capture: ResponseCapture | undefined;
   try {
-    const upstream = req.method === "POST" ? ROUTES[pathname]?.() : undefined;
-    if (!upstream) throw new HttpError(404, "Not found");
+    const route = req.method === "POST" ? ROUTES[pathname] : undefined;
+    // A route that is configured off (no MCP_URL) answers like an unknown one, before any token check.
+    if (!route?.enabled) throw new HttpError(404, "Not found");
 
     subject = (await verifier.verify(req.headers.authorization)).subject;
 
@@ -73,7 +98,14 @@ async function handle(
     const body = await readBody(req, config.maxBodyBytes);
     request = parseJsonObject(body);
 
-    if (bodyLog.enabled) capture = new ResponseCapture();
+    const upstream = await route.upstream({
+      subject,
+      authorization: req.headers.authorization as string,
+    });
+
+    // Bodies hold prompts and replies: only listed subjects are ever captured, debug mode included.
+    if (bodyLog.enabled && bodySubjects.has(subject))
+      capture = new ResponseCapture();
     status = await forward(upstream, req, requestId, body, res, capture);
   } catch (e) {
     status = e instanceof HttpError ? e.status : 500;
@@ -150,7 +182,13 @@ function sendError(res: ServerResponse, e: unknown): void {
   sendJson(
     res,
     error.status,
-    { error: { message: error.message, code: error.status } },
+    {
+      error: {
+        message: error.message,
+        code: error.status,
+        reason: error.reason,
+      },
+    },
     error.headers,
   );
 }

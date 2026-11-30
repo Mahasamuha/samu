@@ -16,7 +16,10 @@
     "lint": "oxlint --type-aware src test",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "seed:owner": "node dist/cli/seedOwner.js",
+    "principal:name": "node dist/cli/principalName.js",
+    "principal:list": "node dist/cli/principalList.js"
   },
   "dependencies": {
     "drizzle-orm": "0.45.4",

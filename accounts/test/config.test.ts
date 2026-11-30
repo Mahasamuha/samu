@@ -20,6 +20,8 @@ function validEnv(overrides: Record<string, string | undefined> = {}) {
     AUDIENCE: "samu-test",
     PUBLIC_BASE_URL: "https://gateway.example.invalid/",
     BIFROST_ADMIN_URL: "http://bifrost.invalid:8080/",
+    BIFROST_ADMIN_USER: "admin",
+    BIFROST_ADMIN_PASSWORD: "admin-password-placeholder",
     DEFAULT_BUDGET_USD: "25",
     DEFAULT_BUDGET_RESET: "1M",
     ALLOWED_MODELS: "model-a, model-b",
@@ -58,6 +60,8 @@ describe("loadConfig", () => {
     assert.equal(config.constellationMcpUrl, undefined);
     assert.equal(config.publicBaseUrl, "https://gateway.example.invalid");
     assert.equal(config.bifrostAdminUrl, "http://bifrost.invalid:8080");
+    assert.equal(config.bifrostAdminUser, "admin");
+    assert.equal(config.bifrostAdminPassword, "admin-password-placeholder");
     assert.equal(config.defaultBudgetUsd, 25);
     assert.deepEqual(config.allowedModels, ["model-a", "model-b"]);
   });
@@ -95,6 +99,8 @@ describe("loadConfig", () => {
       "AUDIENCE",
       "PUBLIC_BASE_URL",
       "BIFROST_ADMIN_URL",
+      "BIFROST_ADMIN_USER",
+      "BIFROST_ADMIN_PASSWORD",
       "DEFAULT_BUDGET_USD",
       "DEFAULT_BUDGET_RESET",
       "ALLOWED_MODELS",

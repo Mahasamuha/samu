@@ -60,8 +60,8 @@ No infrastructure specifics go into tracked files or commit messages. This cover
 **TypeScript (gateway)**
 - Strict mode, ESM, async/await, pnpm.
 - Keep dependencies minimal. Suggested: `jose` for JWT/JWKS (`createRemoteJWKSet` + `jwtVerify`), and Node's built-in `fetch` or `undici` for upstream streaming. Pick a small HTTP layer (plain `node:http` or Hono); no Express middleware sprawl.
-- State is limited to the in-memory rate limiters, the debug-logging toggle, and (phase 4) a short per-subject virtual-key cache. All may reset on restart.
-- Config comes entirely from env: `ISSUER_URL`, `JWKS_URL` (optional, discovered from the issuer if absent), `AUDIENCE`, `UPSTREAM_URL`, `UPSTREAM_VIRTUAL_KEY`, `RATE_LIMIT_*`, `LOG_BODY_RETENTION`, `PORT`. Phase 4 removes `UPSTREAM_VIRTUAL_KEY` and adds the variables in `docs/phase4-api.md` §9.
+- State is limited to the in-memory rate limiters, the debug-logging toggle, and a 60 s per-subject virtual-key cache. All may reset on restart.
+- Config comes entirely from env: `ISSUER_URL`, `JWKS_URL` (optional, discovered from the issuer if absent), `AUDIENCE`, `UPSTREAM_URL`, `MCP_URL`, `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`, `RATE_LIMIT_*`, `LOG_BODY_RETENTION`, `LOG_BODY_SUBJECTS`, `PORT` (phase 4 removed `UPSTREAM_VIRTUAL_KEY`; later additions in `docs/phase4-api.md` §9).
 
 **Kotlin (app)**
 - Compose for UI and coroutines for async. Don't introduce RxJava.

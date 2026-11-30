@@ -11,6 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import {
@@ -64,18 +65,47 @@ describe("gateway", () => {
     return server;
   }
 
+  /** What the fake accounts service has been asked, and how it answers (changeable between requests). */
+  interface FakeAccounts {
+    seen: Seen[];
+    respond: Handler;
+    url: string;
+  }
+  const keyAnswer: Handler = (_req, res) =>
+    void res
+      .writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify({ virtualKey: VIRTUAL_KEY }));
+
+  async function fakeAccounts(): Promise<FakeAccounts> {
+    const fake: FakeAccounts = { seen: [], respond: keyAnswer, url: "" };
+    const server = await upstream((req, res) => {
+      fake.seen.push({
+        method: req.method,
+        url: req.url,
+        headers: req.headers,
+        body: "",
+      });
+      fake.respond(req, res);
+    });
+    fake.url = server.url;
+    return fake;
+  }
+
   async function gateway(
     env: Record<string, string> = {},
-  ): Promise<RunningGateway & { logDir: string }> {
+  ): Promise<RunningGateway & { logDir: string; accounts: FakeAccounts }> {
     const logDir = await mkdtemp(path.join(tmp, "logs-"));
+    const accounts = await fakeAccounts();
     const gw = await startGateway(idp.url, {
       LOG_DIR: logDir,
       LOG_BODY_RETENTION: "0",
       UPSTREAM_URL: "http://127.0.0.1:1",
+      ACCOUNTS_URL: accounts.url,
+      LOG_BODY_SUBJECTS: PHONE_TOKEN_MARKER,
       ...env,
     });
     cleanups.push(() => gw.stop());
-    return Object.assign(gw, { logDir });
+    return Object.assign(gw, { logDir, accounts });
   }
 
   /** An upstream that records what it receives and answers with `respond`. */
@@ -308,7 +338,7 @@ describe("gateway", () => {
       const res = await fetch(`${gw.url}/nope`);
       assert.match(res.headers.get("content-type") ?? "", /application\/json/);
       assert.deepEqual(await res.json(), {
-        error: { message: "Not found", code: 404 },
+        error: { message: "Not found", code: 404, reason: "not_found" },
       });
     });
   });
@@ -362,6 +392,119 @@ describe("gateway", () => {
       assert.equal(seen.url, "/mcp");
       assert.equal(seen.headers.authorization, undefined);
       assert.equal(seen.headers["mcp-protocol-version"], "2025-06-18");
+    });
+  });
+
+  describe("virtual key lookup", () => {
+    const errorOf = async (res: Response) =>
+      ((await res.json()) as { error: { reason: string; code: number } }).error;
+
+    test("asks accounts with the phone's token and the service token, and caches per subject", async () => {
+      const up = await recordingUpstream();
+      const gw = await gateway({ UPSTREAM_URL: up.server.url });
+      assert.equal((await post(gw, "/v1/responses")).status, 200);
+      assert.equal((await post(gw, "/v1/responses")).status, 200);
+
+      assert.equal(gw.accounts.seen.length, 1, "second request hit the cache");
+      const asked = gw.accounts.seen[0];
+      assert.equal(asked?.method, "GET");
+      assert.equal(asked?.url, "/internal/virtual-key");
+      assert.equal(asked?.headers.authorization, `Bearer ${token}`);
+      assert.equal(
+        asked?.headers["x-samu-service-token"],
+        "gateway-token-test",
+      );
+
+      const other = await signToken(key, { sub: "someone-else" });
+      await post(
+        gw,
+        "/v1/responses",
+        { input: "hi" },
+        { authorization: `Bearer ${other}` },
+      );
+      assert.equal(
+        gw.accounts.seen.length,
+        2,
+        "another subject looks up again",
+      );
+    });
+
+    test("accounts 403 becomes 403 no_model_access and nothing reaches Bifrost", async () => {
+      const up = await recordingUpstream();
+      const gw = await gateway({ UPSTREAM_URL: up.server.url });
+      gw.accounts.respond = (_req, res) =>
+        void res
+          .writeHead(403, { "content-type": "application/json" })
+          .end('{"error":{"reason":"no_model_access"}}');
+      const res = await post(gw, "/v1/responses");
+      assert.equal(res.status, 403);
+      assert.deepEqual(await errorOf(res), {
+        message: "No language model access",
+        code: 403,
+        reason: "no_model_access",
+      });
+      assert.equal(up.seen.length, 0);
+    });
+
+    test("accounts failures give 503 accounts_unavailable", async () => {
+      const up = await recordingUpstream();
+      const gw = await gateway({ UPSTREAM_URL: up.server.url });
+      for (const answer of [
+        (_req: unknown, res: ServerResponse) => void res.writeHead(500).end(),
+        (_req: unknown, res: ServerResponse) => void res.writeHead(401).end(),
+        (_req: unknown, res: ServerResponse) => void res.writeHead(404).end(),
+        (_req: unknown, res: ServerResponse) =>
+          void res.writeHead(200).end("not json"),
+        (_req: unknown, res: ServerResponse) =>
+          void res.writeHead(200).end("{}"),
+      ]) {
+        gw.accounts.respond = answer;
+        const res = await post(gw, "/v1/responses");
+        assert.equal(res.status, 503);
+        assert.equal((await errorOf(res)).reason, "accounts_unavailable");
+      }
+      assert.equal(up.seen.length, 0);
+
+      const down = await gateway({
+        UPSTREAM_URL: up.server.url,
+        ACCOUNTS_URL: "http://127.0.0.1:1",
+      });
+      const res = await post(down, "/v1/responses");
+      assert.equal(res.status, 503);
+      assert.equal((await errorOf(res)).reason, "accounts_unavailable");
+    });
+
+    test("a Bifrost 401 or 403 drops the cached key, so the next request asks accounts again", async () => {
+      let rejecting = true;
+      const up = await recordingUpstream((_req, res) =>
+        rejecting
+          ? void res.writeHead(403).end("blocked")
+          : void res.writeHead(200).end("{}"),
+      );
+      const gw = await gateway({ UPSTREAM_URL: up.server.url });
+      const rejected = await post(gw, "/v1/responses");
+      assert.equal(rejected.status, 502);
+      assert.equal((await errorOf(rejected)).reason, "upstream_rejected");
+
+      rejecting = false;
+      gw.accounts.respond = (_req, res) =>
+        void res
+          .writeHead(403, { "content-type": "application/json" })
+          .end("{}");
+      const res = await post(gw, "/v1/responses");
+      assert.equal(
+        res.status,
+        403,
+        "the revoked key was not served from cache",
+      );
+      assert.equal(gw.accounts.seen.length, 2);
+    });
+
+    test("/mcp does not consult accounts", async () => {
+      const mcp = await recordingUpstream();
+      const gw = await gateway({ MCP_URL: mcp.server.url });
+      assert.equal((await post(gw, "/mcp")).status, 200);
+      assert.equal(gw.accounts.seen.length, 0);
     });
   });
 
@@ -429,9 +572,14 @@ describe("gateway", () => {
       }
     });
 
-    test("an unreachable upstream gives 502", async () => {
+    test("an unreachable upstream gives 502 upstream_unavailable", async () => {
       const gw = await gateway({ UPSTREAM_URL: "http://127.0.0.1:1" });
-      assert.equal((await post(gw, "/v1/responses")).status, 502);
+      const res = await post(gw, "/v1/responses");
+      assert.equal(res.status, 502);
+      assert.equal(
+        ((await res.json()) as { error: { reason: string } }).error.reason,
+        "upstream_unavailable",
+      );
     });
 
     test("streams chunks through as they arrive, without buffering", async () => {
@@ -573,6 +721,45 @@ describe("gateway", () => {
         undefined,
         "raw events are only kept in debug mode",
       );
+    });
+
+    test("bodies are logged only for subjects in LOG_BODY_SUBJECTS, debug mode included", async () => {
+      const up = await sseUpstream();
+      const gw = await gateway({
+        UPSTREAM_URL: up.server.url,
+        LOG_BODY_RETENTION: "1h",
+        LOG_BODY_SUBJECTS: "someone-else",
+        DEBUG_DURATION: "1h",
+      });
+      gw.signal("SIGUSR2");
+      await waitFor(() => gw.output().includes('"event":"debug_on"'));
+      await (await post(gw, "/v1/responses")).text();
+      await waitFor(() => gw.output().includes('"event":"request"'));
+      assert.deepEqual(await bodyRecords(gw.logDir), []);
+
+      const listed = await signToken(key, { sub: "someone-else" });
+      await (
+        await post(
+          gw,
+          "/v1/responses",
+          { input: "hi" },
+          { authorization: `Bearer ${listed}` },
+        )
+      ).text();
+      await waitFor(async () => (await bodyRecords(gw.logDir)).length > 0);
+      assert.equal((await bodyRecords(gw.logDir))[0]?.subject, "someone-else");
+    });
+
+    test("with LOG_BODY_SUBJECTS unset, no bodies are logged", async () => {
+      const up = await sseUpstream();
+      const gw = await gateway({
+        UPSTREAM_URL: up.server.url,
+        LOG_BODY_RETENTION: "1h",
+        LOG_BODY_SUBJECTS: "",
+      });
+      await (await post(gw, "/v1/responses")).text();
+      await waitFor(() => gw.output().includes('"event":"request"'));
+      assert.deepEqual(await bodyRecords(gw.logDir), []);
     });
 
     test("with retention 0, no bodies are written", async () => {

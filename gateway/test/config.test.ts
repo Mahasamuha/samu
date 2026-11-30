@@ -7,7 +7,8 @@ const base = {
   ISSUER_URL: "https://idp.example.invalid/application/o/samu/",
   AUDIENCE: "samu-audience",
   UPSTREAM_URL: "http://127.0.0.1:9000",
-  UPSTREAM_VIRTUAL_KEY: "vk-placeholder",
+  ACCOUNTS_URL: "http://127.0.0.1:9200",
+  ACCOUNTS_GATEWAY_TOKEN: "token-placeholder",
 };
 
 describe("loadConfig", () => {
@@ -19,10 +20,12 @@ describe("loadConfig", () => {
       jwksUrl: undefined,
       audience: "samu-audience",
       upstreamUrl: "http://127.0.0.1:9000",
-      upstreamVirtualKey: "vk-placeholder",
+      accountsUrl: "http://127.0.0.1:9200",
+      accountsGatewayToken: "token-placeholder",
       mcpUrl: undefined,
       rateLimit: { perMinute: 20, burst: 5 },
       logBodyRetentionMs: 24 * 3_600_000,
+      logBodySubjects: [],
       logDir: "logs",
       debugDurationMs: 30 * 60_000,
       maxBodyBytes: 256 * 1024,
@@ -39,6 +42,7 @@ describe("loadConfig", () => {
       RATE_LIMIT_PER_MINUTE: "60",
       RATE_LIMIT_BURST: "10",
       LOG_BODY_RETENTION: "7d",
+      LOG_BODY_SUBJECTS: " a, b ,,c ",
       LOG_DIR: "/var/log/gw",
       DEBUG_DURATION: "90s",
       MAX_BODY_BYTES: "1000",
@@ -49,6 +53,7 @@ describe("loadConfig", () => {
     assert.equal(config.mcpUrl, "http://127.0.0.1:9100");
     assert.deepEqual(config.rateLimit, { perMinute: 60, burst: 10 });
     assert.equal(config.logBodyRetentionMs, 7 * 86_400_000);
+    assert.deepEqual(config.logBodySubjects, ["a", "b", "c"]);
     assert.equal(config.logDir, "/var/log/gw");
     assert.equal(config.debugDurationMs, 90_000);
     assert.equal(config.maxBodyBytes, 1000);

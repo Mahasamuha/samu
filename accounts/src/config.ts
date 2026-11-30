@@ -37,6 +37,9 @@ export interface Config {
   /** The gateway's public base URL; used to build the OAuth redirect and client metadata URLs. */
   publicBaseUrl: string;
   bifrostAdminUrl: string;
+  /** Bifrost's admin account; its Basic credentials are the only way to the management API (docs/phase4-notes.md V1). */
+  bifrostAdminUser: string;
+  bifrostAdminPassword: string;
   defaultBudgetUsd: number;
   /** Bifrost budget reset period (e.g. "1M"); passed through to Bifrost. */
   defaultBudgetReset: string;
@@ -76,6 +79,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     audience: required(env, "AUDIENCE"),
     publicBaseUrl: url(env, "PUBLIC_BASE_URL").replace(/\/+$/, ""),
     bifrostAdminUrl: url(env, "BIFROST_ADMIN_URL").replace(/\/+$/, ""),
+    bifrostAdminUser: required(env, "BIFROST_ADMIN_USER"),
+    bifrostAdminPassword: required(env, "BIFROST_ADMIN_PASSWORD"),
     defaultBudgetUsd: positiveNumber(env, "DEFAULT_BUDGET_USD"),
     defaultBudgetReset: required(env, "DEFAULT_BUDGET_RESET"),
     allowedModels: list(env, "ALLOWED_MODELS"),

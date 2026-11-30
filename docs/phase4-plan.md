@@ -40,7 +40,7 @@ Non-goals for this phase:
 
 ## 3. Concepts
 
-- **Principal:** a person, keyed on the identity provider's `sub`. Holds a display name (from the token) for grant screens.
+- **Principal:** a person, keyed on the identity provider's `sub`. Holds a display name (from OIDC userinfo) for grant screens.
 - **Credential:** a secret owned by exactly one principal, for one provider. Kinds: `api_key` (pasted, shareable) and `oauth_connection` (access + refresh token for one upstream MCP server, never shareable).
 - **Grant:** lets a grantee use one connector through one of the owner's `api_key` credentials. A wildcard grantee ("everyone who can sign in") is allowed.
 - **Connector:** a catalog entry: what the provider is, how it authenticates, which tools it exposes, and each tool's confirmation policy.
@@ -195,10 +195,9 @@ Exit criterion as for other phases: used daily for a week by both people without
 
 ## 9. Open questions
 
-- Whether the access token carries a display name (`name` or `preferred_username`; V2). Fallback: set it with the accounts CLI.
 - Whether the second person needs anything beyond the identity provider's existing sign-in (local accounts in Asterism exist but aren't needed if they're in the identity provider).
 
-Resolved: Bifrost's admin API (V1, `docs/phase4-notes.md`), ORM (Drizzle), per-principal Anthropic keys (kept), the Bifrost MCP spike (dropped), app link vs custom scheme (custom scheme, §6).
+Resolved: Bifrost's admin API (V1, `docs/phase4-notes.md`), display names (V2: userinfo), ORM (Drizzle), per-principal Anthropic keys (kept), the Bifrost MCP spike (dropped), app link vs custom scheme (custom scheme, §6).
 
 ## 10. Docs updated at kickoff (2026-11-30)
 

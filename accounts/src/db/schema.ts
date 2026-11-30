@@ -26,6 +26,7 @@ export const principals = pgTable("Principals", {
     .default(sql`gen_random_uuid()`),
   subject: text("Subject").notNull().unique(),
   displayName: text("DisplayName"),
+  profileCheckedAt: timestamp("ProfileCheckedAt"),
   createdAt: utcTimestamp("CreatedAt"),
   lastSeenAt: utcTimestamp("LastSeenAt"),
 });

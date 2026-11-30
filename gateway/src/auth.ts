@@ -52,7 +52,12 @@ export class TokenVerifier {
       }));
     } catch (e) {
       if (isIdentityProviderFailure(e))
-        throw new HttpError(503, "Identity provider unavailable");
+        throw new HttpError(
+          503,
+          "Identity provider unavailable",
+          {},
+          "identity_provider_unavailable",
+        );
       if (e instanceof errors.JOSEError) throw invalidToken();
       throw e;
     }
@@ -70,7 +75,12 @@ export class TokenVerifier {
         console.error(
           JSON.stringify({ event: "jwks_discovery_failed", error: String(e) }),
         );
-        throw new HttpError(503, "Identity provider unavailable");
+        throw new HttpError(
+          503,
+          "Identity provider unavailable",
+          {},
+          "identity_provider_unavailable",
+        );
       });
     return this.jwks;
   }

@@ -11,7 +11,10 @@ export interface Config {
   audience: string;
   /** Base URL of the LLM gateway; the allowlisted inference path (e.g. `/v1/responses`) is appended. */
   upstreamUrl: string;
-  upstreamVirtualKey: string;
+  /** Base URL of the accounts service, which hands out each person's virtual key. */
+  accountsUrl: string;
+  /** Sent as `x-samu-service-token` to accounts; must equal accounts' ACCOUNTS_GATEWAY_TOKEN. */
+  accountsGatewayToken: string;
   /** Base URL of the MCP server (remote tools); `/mcp` is appended. If unset, the route is 404. */
   mcpUrl: string | undefined;
   rateLimit: {
@@ -20,6 +23,8 @@ export interface Config {
   };
   /** How long request/response bodies are kept on disk. 0 disables body logging (except in debug mode). */
   logBodyRetentionMs: number;
+  /** Subjects whose request/response bodies may be logged, debug mode included. Empty logs no bodies. */
+  logBodySubjects: string[];
   logDir: string;
   debugDurationMs: number;
   maxBodyBytes: number;
@@ -33,13 +38,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     jwksUrl: env.JWKS_URL ? httpsUrl(env, "JWKS_URL") : undefined,
     audience: required(env, "AUDIENCE"),
     upstreamUrl: url(env, "UPSTREAM_URL").replace(/\/+$/, ""),
-    upstreamVirtualKey: required(env, "UPSTREAM_VIRTUAL_KEY"),
+    accountsUrl: url(env, "ACCOUNTS_URL").replace(/\/+$/, ""),
+    accountsGatewayToken: required(env, "ACCOUNTS_GATEWAY_TOKEN"),
     mcpUrl: env.MCP_URL ? url(env, "MCP_URL").replace(/\/+$/, "") : undefined,
     rateLimit: {
       perMinute: integer(env, "RATE_LIMIT_PER_MINUTE", 20),
       burst: integer(env, "RATE_LIMIT_BURST", 5),
     },
     logBodyRetentionMs: duration(env, "LOG_BODY_RETENTION", "24h"),
+    logBodySubjects: (env.LOG_BODY_SUBJECTS ?? "")
+      .split(",")
+      .map((subject) => subject.trim())
+      .filter((subject) => subject !== ""),
     logDir: env.LOG_DIR ?? "logs",
     debugDurationMs: duration(env, "DEBUG_DURATION", "30m"),
     maxBodyBytes: integer(env, "MAX_BODY_BYTES", 256 * 1024),
