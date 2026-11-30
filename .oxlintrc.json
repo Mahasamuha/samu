@@ -1,6 +1,6 @@
 {
   // Mirrors eslint:recommended + typescript-eslint recommendedTypeChecked; no style rules (Prettier owns formatting).
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "$schema": "./server-kit/node_modules/oxlint/configuration_schema.json",
   "plugins": ["typescript"],
   "categories": {
     "correctness": "off"

@@ -1,10 +1,10 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { log } from "@samu/server-kit";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import type { DatabaseConfig } from "../config.js";
-import { log } from "../logging.js";
 import { readSecretFile } from "../secrets.js";
 import * as schema from "./schema.js";
 

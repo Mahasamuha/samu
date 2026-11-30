@@ -1,4 +1,4 @@
-import { log } from "./logging.js";
+import { log, OidcDiscovery } from "@samu/server-kit";
 
 const REFRESH_AFTER_MS = 24 * 3_600_000;
 const REQUEST_TIMEOUT_MS = 5_000;
@@ -36,6 +36,8 @@ export interface ProfileStore {
 
 export interface ProfileFetcherOptions {
   issuerUrl: string;
+  /** Share the verifier's, so the discovery document is fetched once. Defaults to a new one for `issuerUrl`. */
+  discovery?: OidcDiscovery;
   store: ProfileStore;
   fetchFn?: typeof fetch;
   now?: () => Date;
@@ -46,13 +48,19 @@ export interface ProfileFetcherOptions {
  * Refreshing is fire-and-forget: it never delays or fails the request that triggered it, and it keeps only `name`.
  */
 export class ProfileFetcher {
-  private endpoint: Promise<string> | undefined;
+  private readonly discovery: OidcDiscovery;
   private readonly inFlight = new Set<string>();
   private readonly fetchFn: typeof fetch;
   private readonly now: () => Date;
 
   constructor(private readonly options: ProfileFetcherOptions) {
     this.fetchFn = options.fetchFn ?? fetch;
+    this.discovery =
+      options.discovery ??
+      new OidcDiscovery({
+        issuerUrl: options.issuerUrl,
+        fetchFn: options.fetchFn,
+      });
     this.now = options.now ?? (() => new Date());
   }
 
@@ -95,10 +103,13 @@ export class ProfileFetcher {
   }
 
   private async fetchName(authorization: string): Promise<string | null> {
-    const response = await this.fetchFn(await this.userinfoEndpoint(), {
-      headers: { authorization, accept: "application/json" },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    }).catch((e: unknown) => {
+    const response = await this.fetchFn(
+      await this.discovery.userinfoEndpoint(),
+      {
+        headers: { authorization, accept: "application/json" },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      },
+    ).catch((e: unknown) => {
       throw new Error(
         `request failed: ${e instanceof Error ? e.name : "error"}`,
       );
@@ -112,43 +123,5 @@ export class ProfileFetcher {
     return typeof claims?.name === "string"
       ? cleanDisplayName(claims.name)
       : null;
-  }
-
-  /** Discovered once and cached; a failed discovery is retried on the next refresh. */
-  private userinfoEndpoint(): Promise<string> {
-    this.endpoint ??= this.discover().catch((e: unknown) => {
-      this.endpoint = undefined;
-      throw e;
-    });
-    return this.endpoint;
-  }
-
-  private async discover(): Promise<string> {
-    const issuer = this.options.issuerUrl;
-    const response = await this.fetchFn(
-      `${issuer.endsWith("/") ? issuer : `${issuer}/`}.well-known/openid-configuration`,
-      { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
-    ).catch((e: unknown) => {
-      throw new Error(
-        `discovery failed: ${e instanceof Error ? e.name : "error"}`,
-      );
-    });
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error(`discovery returned ${response.status}`);
-    }
-    const document = (await response.json().catch(() => undefined)) as
-      { issuer?: unknown; userinfo_endpoint?: unknown } | undefined;
-    if (document?.issuer !== issuer)
-      throw new Error("discovery issuer does not match ISSUER_URL");
-    const endpoint = document.userinfo_endpoint;
-    // The user's bearer token goes to this URL, so it must be https.
-    if (
-      typeof endpoint !== "string" ||
-      !URL.canParse(endpoint) ||
-      new URL(endpoint).protocol !== "https:"
-    )
-      throw new Error("discovery has no https userinfo_endpoint");
-    return endpoint;
   }
 }

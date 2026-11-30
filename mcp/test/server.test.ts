@@ -230,7 +230,11 @@ test("other routes and methods are 404", async () => {
       .status,
     404,
   );
-  assert.equal((await fetch(`${base}/mcp`)).status, 404);
+  const notFound = await fetch(`${base}/mcp`);
+  assert.equal(notFound.status, 404);
+  assert.deepEqual(await notFound.json(), {
+    error: { message: "Not found", code: 404, reason: "not_found" },
+  });
   assert.equal(
     (await fetch(`${base}/healthz`, { method: "POST" })).status,
     404,
@@ -285,6 +289,10 @@ test("a body over the size limit is rejected", async () => {
   const res = await rpc(big);
   assert.equal(res.status, 413);
   assert.deepEqual(await res.json(), {
-    error: { message: "Request body too large", code: 413 },
+    error: {
+      message: "Request body too large",
+      code: 413,
+      reason: "payload_too_large",
+    },
   });
 });

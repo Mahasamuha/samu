@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConfigError, loadConfig } from "../src/config.js";
+import { ConfigError } from "@samu/server-kit";
+import { loadConfig } from "../src/config.js";
 
 const minimal = { BRAVE_API_KEY: "k" };
 

@@ -25,6 +25,12 @@ test("HttpError derives a reason from the status unless one is given", () => {
   );
 });
 
+test("a 503 has no default reason, and an unknown status falls back to internal_error", () => {
+  assert.equal(new HttpError(503, "x").reason, "internal_error");
+  assert.equal(new HttpError(503, "x", {}, "custom").reason, "custom");
+  assert.equal(new HttpError(418, "x").reason, "internal_error");
+});
+
 test("ConfigError is a distinct Error type", () => {
   const e = new ConfigError("X is required");
   assert.ok(e instanceof Error);

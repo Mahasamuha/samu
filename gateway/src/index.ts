@@ -4,11 +4,21 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { TokenVerifier } from "./auth.js";
+import {
+  HttpError,
+  log,
+  parseJsonObject,
+  pathname as requestPath,
+  readBody,
+  respondWithError,
+  sendJson,
+  shutdownOnSignal,
+  TokenVerifier,
+} from "@samu/server-kit";
+import { AccountsClient } from "./accountsClient.js";
 import { ResponseCapture } from "./capture.js";
 import { loadConfig } from "./config.js";
-import { HttpError } from "./errors.js";
-import { BodyLog, DebugSwitch, log } from "./logging.js";
+import { BodyLog, DebugSwitch } from "./logging.js";
 import { forward, type Upstream } from "./proxy.js";
 import { RateLimiter } from "./rateLimit.js";
 import { VirtualKeyResolver } from "./virtualKey.js";
@@ -19,10 +29,11 @@ const limiter = new RateLimiter(
   config.rateLimit.perMinute,
   config.rateLimit.burst,
 );
-const virtualKeys = new VirtualKeyResolver({
-  accountsUrl: config.accountsUrl,
+const accounts = new AccountsClient({
+  baseUrl: config.accountsUrl,
   serviceToken: config.accountsGatewayToken,
 });
+const virtualKeys = new VirtualKeyResolver({ accounts });
 const bodySubjects = new Set(config.logBodySubjects);
 const debug = new DebugSwitch(config.debugDurationMs);
 const bodyLog = new BodyLog(
@@ -70,8 +81,7 @@ async function handle(
 ): Promise<void> {
   const requestId = randomUUID();
   const startedAt = performance.now();
-  // Matched on the raw request target, not a parsed URL: `new URL` reads `//x/v1/responses` as `/v1/responses`.
-  const pathname = (req.url ?? "/").split("?", 1)[0] ?? "/";
+  const pathname = requestPath(req);
 
   if (req.method === "GET" && pathname === "/healthz") {
     sendJson(res, 200, { status: "ok", version: config.version });
@@ -108,14 +118,7 @@ async function handle(
       capture = new ResponseCapture();
     status = await forward(upstream, req, requestId, body, res, capture);
   } catch (e) {
-    status = e instanceof HttpError ? e.status : 500;
-    if (!(e instanceof HttpError))
-      log("unhandled_error", {
-        requestId,
-        error: e instanceof Error ? e.stack : String(e),
-      });
-    if (res.headersSent) res.destroy();
-    else sendError(res, e);
+    status = respondWithError(res, e, { requestId });
   } finally {
     const latencyMs = Math.round(performance.now() - startedAt);
     log("request", {
@@ -145,68 +148,6 @@ async function handle(
   }
 }
 
-async function readBody(
-  req: IncomingMessage,
-  maxBytes: number,
-): Promise<Buffer<ArrayBuffer>> {
-  if (Number(req.headers["content-length"]) > maxBytes)
-    throw new HttpError(413, "Request body too large", { connection: "close" });
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size > maxBytes)
-      throw new HttpError(413, "Request body too large", {
-        connection: "close",
-      });
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
-}
-
-function parseJsonObject(body: Buffer): unknown {
-  let value: unknown;
-  try {
-    value = JSON.parse(body.toString("utf8"));
-  } catch {
-    throw new HttpError(400, "Request body must be JSON");
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    throw new HttpError(400, "Request body must be a JSON object");
-  return value;
-}
-
-function sendError(res: ServerResponse, e: unknown): void {
-  const error =
-    e instanceof HttpError ? e : new HttpError(500, "Internal error");
-  sendJson(
-    res,
-    error.status,
-    {
-      error: {
-        message: error.message,
-        code: error.status,
-        reason: error.reason,
-      },
-    },
-    error.headers,
-  );
-}
-
-function sendJson(
-  res: ServerResponse,
-  status: number,
-  value: unknown,
-  headers: Record<string, string> = {},
-): void {
-  res.writeHead(status, {
-    "content-type": "application/json",
-    "cache-control": "no-store",
-    ...headers,
-  });
-  res.end(JSON.stringify(value));
-}
-
 const server = createServer((req, res) => void handle(req, res));
 server.listen(config.port, () =>
   log("listening", {
@@ -217,10 +158,4 @@ server.listen(config.port, () =>
 );
 
 process.on("SIGUSR2", () => debug.toggle());
-for (const signal of ["SIGTERM", "SIGINT"] as const) {
-  process.on(signal, () => {
-    log("shutdown", { signal });
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 10_000).unref();
-  });
-}
+shutdownOnSignal(server);

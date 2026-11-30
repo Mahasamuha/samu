@@ -5,7 +5,7 @@ import type {
   CreateVirtualKey,
   UpdateVirtualKey,
 } from "../src/bifrost.js";
-import { HttpError } from "../src/errors.js";
+import { HttpError } from "@samu/server-kit";
 import type { Resolution } from "../src/resolution.js";
 import {
   VirtualKeyService,

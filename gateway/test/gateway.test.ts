@@ -20,13 +20,12 @@ import {
   makeKey,
   readAll,
   signToken,
-  startGateway,
   waitFor,
   type Handler,
   type LocalServer,
-  type RunningGateway,
   type TestKey,
-} from "./helpers.js";
+} from "@samu/server-kit/testing";
+import { startGateway, type RunningGateway } from "./helpers.js";
 
 const PHONE_TOKEN_MARKER = "phone-token";
 const VIRTUAL_KEY = "vk-test-secret";

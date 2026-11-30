@@ -16,7 +16,7 @@ import {
   test,
   type TestContext,
 } from "node:test";
-import { BodyLog, DebugSwitch, log } from "../src/logging.js";
+import { BodyLog, DebugSwitch } from "../src/logging.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -31,15 +31,6 @@ function captureLogs(t: TestContext): Array<Record<string, unknown>> {
   );
   return lines;
 }
-
-test("log writes one JSON line with a timestamp and the event", (t) => {
-  const lines = captureLogs(t);
-  log("something", { a: 1 });
-  assert.equal(lines.length, 1);
-  assert.equal(lines[0]?.event, "something");
-  assert.equal(lines[0]?.a, 1);
-  assert.ok(!Number.isNaN(Date.parse(String(lines[0]?.time))));
-});
 
 describe("DebugSwitch", () => {
   test("starts off, toggles on and off", (t) => {

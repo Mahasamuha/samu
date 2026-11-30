@@ -1,8 +1,7 @@
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { HttpError, log } from "@samu/server-kit";
 import type { ResponseCapture } from "./capture.js";
-import { HttpError } from "./errors.js";
-import { log } from "./logging.js";
 
 /** Status recorded when the client disconnects before the response completes. */
 export const CLIENT_CLOSED = 499;

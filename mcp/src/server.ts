@@ -1,18 +1,20 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import {
+  HttpError,
+  log,
+  readBody,
+  respondWithError,
+  sendError,
+  sendJson,
+} from "@samu/server-kit";
 import { z } from "zod";
 import { search } from "./brave.js";
 import { buildIndex, type CapabilityCatalog } from "./capabilities.js";
 import type { Config } from "./config.js";
 import { musicFind } from "./plex.js";
 import { weather } from "./weather.js";
-
-export function log(event: string, fields: Record<string, unknown> = {}): void {
-  console.log(
-    JSON.stringify({ time: new Date().toISOString(), event, ...fields }),
-  );
-}
 
 /** The server's tools and HTTP handler for a given config and catalog. Split from index.ts so tests can build it without listening. */
 export function createHandlers(
@@ -168,29 +170,29 @@ export function createHandlers(
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> {
+    try {
+      await route(req, res);
+    } catch (e) {
+      respondWithError(res, e);
+    }
+  }
+
+  async function route(
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> {
     const { pathname } = new URL(req.url ?? "/", "http://mcp");
     if (req.method === "GET" && pathname === "/healthz")
-      return send(res, 200, { status: "ok", version: config.version });
+      return sendJson(res, 200, { status: "ok", version: config.version });
     if (req.method !== "POST" || pathname !== "/mcp")
-      return send(res, 404, { error: "Not found" });
+      return sendError(res, new HttpError(404, "Not found"));
 
+    const raw = await readBody(req, config.maxBodyBytes);
     let body: unknown;
     try {
-      body = JSON.parse((await readBody(req)).toString("utf8"));
-    } catch (e) {
-      if (e instanceof BodyTooLarge) {
-        res.writeHead(413, {
-          "content-type": "application/json",
-          connection: "close",
-        });
-        res.end(
-          JSON.stringify({
-            error: { message: "Request body too large", code: 413 },
-          }),
-        );
-        return;
-      }
-      return send(res, 400, {
+      body = JSON.parse(raw.toString("utf8"));
+    } catch {
+      return sendJson(res, 400, {
         jsonrpc: "2.0",
         error: { code: -32700, message: "Parse error" },
         id: null,
@@ -214,31 +216,5 @@ export function createHandlers(
     });
   }
 
-  async function readBody(req: IncomingMessage): Promise<Buffer> {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of req as AsyncIterable<Buffer>) {
-      size += chunk.length;
-      if (size > config.maxBodyBytes) throw new BodyTooLarge();
-      chunks.push(chunk);
-    }
-    return Buffer.concat(chunks);
-  }
-
   return { buildServer, handle };
-}
-
-class BodyTooLarge extends Error {
-  constructor() {
-    super("Request body too large");
-  }
-}
-
-export function send(
-  res: ServerResponse,
-  status: number,
-  value: unknown,
-): void {
-  res.writeHead(status, { "content-type": "application/json" });
-  res.end(JSON.stringify(value));
 }

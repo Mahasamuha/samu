@@ -1,16 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  callerMayUse,
-  identifyCaller,
-  type Caller,
+  header,
+  HttpError,
+  log,
+  matchRoute,
+  pathname as requestPath,
+  respondWithError,
+  sendJson,
   type Identity,
-} from "./auth.js";
+} from "@samu/server-kit";
+import { callerMayUse, identifyCaller, type Caller } from "./auth.js";
 import { BifrostError } from "./bifrost.js";
 import { CONNECTOR_ID_PATTERN } from "./catalog.js";
 import type { Config } from "./config.js";
-import { HttpError } from "./errors.js";
-import { log } from "./logging.js";
 import type { Principal, PrincipalStore } from "./principals.js";
 import type { ProfileSubject } from "./userinfo.js";
 
@@ -66,29 +69,12 @@ const PARAM_PATTERNS: Record<string, RegExp> = {
 };
 
 /** Finds the route for a raw request target path; undefined when none matches or a parameter is malformed. */
-export function matchRoute(
+export function findRoute(
   method: string,
   pathname: string,
   routes: readonly Route[] = ROUTES,
 ): { route: Route; params: Record<string, string> } | undefined {
-  const segments = pathname.split("/");
-  for (const route of routes) {
-    const [routeMethod, routePath = ""] = route.key.split(" ");
-    if (routeMethod !== method) continue;
-    const pattern = routePath.split("/");
-    if (pattern.length !== segments.length) continue;
-    const params: Record<string, string> = {};
-    const fits = pattern.every((part, i) => {
-      const segment = segments[i] ?? "";
-      const name = /^\{(\w+)\}$/.exec(part)?.[1];
-      if (!name) return part === segment;
-      if (!PARAM_PATTERNS[name]?.test(segment)) return false;
-      params[name] = segment;
-      return true;
-    });
-    if (fits) return { route, params };
-  }
-  return undefined;
+  return matchRoute(method, pathname, routes, PARAM_PATTERNS);
 }
 
 /**
@@ -102,8 +88,7 @@ export function createHandler(
   return async (req, res) => {
     const requestId = randomUUID();
     const startedAt = performance.now();
-    // Matched on the raw request target, not a parsed URL: `new URL` reads `//x/healthz` as `/healthz`.
-    const pathname = (req.url ?? "/").split("?", 1)[0] ?? "/";
+    const pathname = requestPath(req);
     const method = req.method ?? "";
     let status = 500;
     let principalId: string | undefined;
@@ -123,7 +108,7 @@ export function createHandler(
         header(req, "x-samu-service-token"),
         deps.config.serviceTokens,
       );
-      const match = matchRoute(method, pathname);
+      const match = findRoute(method, pathname);
       if (!match || !callerMayUse(caller, match.route.key))
         throw new HttpError(404, "Not found");
 
@@ -146,9 +131,11 @@ export function createHandler(
       status = 200;
       sendJson(res, status, body);
     } catch (e) {
-      const error = toHttpError(e, requestId);
-      status = error.status;
-      sendError(res, error);
+      status = respondWithError(
+        res,
+        e instanceof BifrostError ? bifrostUnavailable(e, requestId) : e,
+        { requestId },
+      );
     } finally {
       log("request", {
         requestId,
@@ -162,59 +149,17 @@ export function createHandler(
   };
 }
 
-function header(req: IncomingMessage, name: string): string | undefined {
-  const value = req.headers[name];
-  return typeof value === "string" ? value : undefined;
-}
-
-function toHttpError(e: unknown, requestId: string): HttpError {
-  if (e instanceof HttpError) return e;
-  if (e instanceof BifrostError) {
-    log("bifrost_error", {
-      requestId,
-      operation: e.operation,
-      status: e.status,
-      error: e.message,
-    });
-    return new HttpError(
-      502,
-      "Model gateway unavailable",
-      {},
-      "bifrost_unavailable",
-    );
-  }
-  log("unhandled_error", {
+function bifrostUnavailable(e: BifrostError, requestId: string): HttpError {
+  log("bifrost_error", {
     requestId,
-    error: e instanceof Error ? e.stack : String(e),
+    operation: e.operation,
+    status: e.status,
+    error: e.message,
   });
-  return new HttpError(500, "Internal error");
-}
-
-function sendError(res: ServerResponse, error: HttpError): void {
-  sendJson(
-    res,
-    error.status,
-    {
-      error: {
-        message: error.message,
-        code: error.status,
-        reason: error.reason,
-      },
-    },
-    error.headers,
+  return new HttpError(
+    502,
+    "Model gateway unavailable",
+    {},
+    "bifrost_unavailable",
   );
-}
-
-function sendJson(
-  res: ServerResponse,
-  status: number,
-  value: unknown,
-  headers: Record<string, string> = {},
-): void {
-  res.writeHead(status, {
-    "content-type": "application/json",
-    "cache-control": "no-store",
-    ...headers,
-  });
-  res.end(JSON.stringify(value));
 }

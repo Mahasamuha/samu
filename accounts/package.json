@@ -13,17 +13,17 @@
     "typecheck": "tsc -p . --noEmit && tsc -p test --noEmit",
     "test": "rm -rf build-test && tsc -p test && node --test \"build-test/test/**/*.test.js\"",
     "start": "node dist/index.js",
-    "lint": "oxlint --type-aware src test",
-    "format": "prettier --write .",
-    "format:check": "prettier --check .",
+    "lint": "oxlint -c ../.oxlintrc.json --type-aware src test",
+    "format": "prettier --write --ignore-path ../.prettierignore .",
+    "format:check": "prettier --check --ignore-path ../.prettierignore .",
     "db:generate": "drizzle-kit generate",
     "seed:owner": "node dist/cli/seedOwner.js",
     "principal:name": "node dist/cli/principalName.js",
     "principal:list": "node dist/cli/principalList.js"
   },
   "dependencies": {
+    "@samu/server-kit": "link:../server-kit",
     "drizzle-orm": "0.45.4",
-    "jose": "6.2.12",
     "pg": "8.23.1"
   },
   "devDependencies": {

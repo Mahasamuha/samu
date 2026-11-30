@@ -12,6 +12,7 @@ The full design and its rationale are in `docs/plan.md`. Read it before making a
 app/       Android app — Kotlin, Jetpack Compose, Gradle (Kotlin DSL)
 gateway/   Auth gateway — TypeScript on Node, pnpm
 mcp/       MCP server for remote tools (web search) — TypeScript on Node, pnpm
+server-kit/  Shared server code (token verifier, errors, config and HTTP helpers, test helpers) — TypeScript, pnpm; linked by gateway/, mcp/ and accounts/
 accounts/  Accounts service (phase 4): principals, credentials, grants, OAuth connections — TypeScript on Node, pnpm, Postgres via Drizzle
 deploy/    Server-side config: compose files for gateway + Bifrost + MCP (+ accounts and Postgres in phase 4), reverse proxy snippets, env templates (placeholders only)
 docs/      plan.md and any design notes

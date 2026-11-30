@@ -1,4 +1,13 @@
-import { ConfigError } from "./errors.js";
+import {
+  ConfigError,
+  httpsUrl,
+  integer,
+  list,
+  positiveNumber,
+  required,
+  trimTrailingSlash,
+  url,
+} from "@samu/server-kit";
 
 export interface MasterKey {
   version: number;
@@ -80,50 +89,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     issuerUrl: httpsUrl(env, "ISSUER_URL"),
     jwksUrl: env.JWKS_URL ? httpsUrl(env, "JWKS_URL") : undefined,
     audience: required(env, "AUDIENCE"),
-    publicBaseUrl: httpsUrl(env, "PUBLIC_BASE_URL").replace(/\/+$/, ""),
-    bifrostAdminUrl: url(env, "BIFROST_ADMIN_URL").replace(/\/+$/, ""),
+    publicBaseUrl: trimTrailingSlash(httpsUrl(env, "PUBLIC_BASE_URL")),
+    bifrostAdminUrl: trimTrailingSlash(url(env, "BIFROST_ADMIN_URL")),
     bifrostAdminUser: required(env, "BIFROST_ADMIN_USER"),
     bifrostAdminPassword: required(env, "BIFROST_ADMIN_PASSWORD"),
     defaultBudgetUsd: positiveNumber(env, "DEFAULT_BUDGET_USD"),
     defaultBudgetReset: required(env, "DEFAULT_BUDGET_RESET"),
     allowedModels: list(env, "ALLOWED_MODELS"),
     constellationMcpUrl: env.CONSTELLATION_MCP_URL
-      ? httpsUrl(env, "CONSTELLATION_MCP_URL").replace(/\/+$/, "")
+      ? trimTrailingSlash(httpsUrl(env, "CONSTELLATION_MCP_URL"))
       : undefined,
   };
-}
-
-function required(env: NodeJS.ProcessEnv, name: string): string {
-  const value = env[name];
-  if (!value) throw new ConfigError(`${name} is required`);
-  return value;
-}
-
-function url(env: NodeJS.ProcessEnv, name: string): string {
-  const value = required(env, name);
-  if (!URL.canParse(value)) throw new ConfigError(`${name} is not a valid URL`);
-  return value;
-}
-
-/** Signing keys and public/user-facing URLs must be https. Upstream URLs stay http on the private network. */
-function httpsUrl(env: NodeJS.ProcessEnv, name: string): string {
-  const value = url(env, name);
-  if (new URL(value).protocol !== "https:")
-    throw new ConfigError(`${name} must be an https URL`);
-  return value;
-}
-
-function integer(
-  env: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number,
-): number {
-  const raw = env[name];
-  if (raw === undefined || raw === "") return fallback;
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < 0)
-    throw new ConfigError(`${name} must be a non-negative integer`);
-  return value;
 }
 
 function positiveInteger(
@@ -134,23 +110,6 @@ function positiveInteger(
   const value = integer(env, name, fallback);
   if (value < 1) throw new ConfigError(`${name} must be a positive integer`);
   return value;
-}
-
-function positiveNumber(env: NodeJS.ProcessEnv, name: string): number {
-  const value = Number(required(env, name));
-  if (!Number.isFinite(value) || value <= 0)
-    throw new ConfigError(`${name} must be a positive number`);
-  return value;
-}
-
-function list(env: NodeJS.ProcessEnv, name: string): string[] {
-  const items = required(env, name)
-    .split(",")
-    .map((item) => item.trim())
-    .filter((item) => item !== "");
-  if (items.length === 0)
-    throw new ConfigError(`${name} must list at least one entry`);
-  return items;
 }
 
 function serviceToken(env: NodeJS.ProcessEnv, name: string): string {

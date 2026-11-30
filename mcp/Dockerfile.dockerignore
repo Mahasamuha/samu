@@ -6,3 +6,7 @@
 !mcp/src
 !capabilities
 !skills
+!server-kit/package.json
+!server-kit/pnpm-lock.yaml
+!server-kit/tsconfig.json
+!server-kit/src

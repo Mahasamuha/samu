@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import { HttpError } from "@samu/server-kit";
+import { listen, type LocalServer } from "@samu/server-kit/testing";
 import { CALLER_ROUTES } from "../src/auth.js";
 import { BifrostError } from "../src/bifrost.js";
-import { HttpError } from "../src/errors.js";
 import type { Principal } from "../src/principals.js";
-import { createHandler, matchRoute, type Deps } from "../src/server.js";
-import { listen, type LocalServer } from "./helpers.js";
+import { createHandler, findRoute, type Deps } from "../src/server.js";
 
 const GATEWAY = "g".repeat(40);
 const MCP = "m".repeat(40);
@@ -207,14 +207,14 @@ describe("server", () => {
   });
 });
 
-describe("matchRoute", () => {
+describe("findRoute", () => {
   test("matches by method and exact path", () => {
     assert.equal(
-      matchRoute("GET", "/internal/virtual-key")?.route.key,
+      findRoute("GET", "/internal/virtual-key")?.route.key,
       "GET /internal/virtual-key",
     );
-    assert.equal(matchRoute("POST", "/internal/virtual-key"), undefined);
-    assert.equal(matchRoute("GET", "/internal/virtual-key/x"), undefined);
+    assert.equal(findRoute("POST", "/internal/virtual-key"), undefined);
+    assert.equal(findRoute("GET", "/internal/virtual-key/x"), undefined);
   });
 
   test("path parameters must fit their pattern, else there is no match", () => {
@@ -225,12 +225,12 @@ describe("matchRoute", () => {
     ];
     const uuid = "6f1c2d3e-0b9e-4a71-8d11-123456789abc";
     assert.deepEqual(
-      matchRoute("PUT", "/credentials/pirate_weather", routes)?.params,
+      findRoute("PUT", "/credentials/pirate_weather", routes)?.params,
       {
         connector: "pirate_weather",
       },
     );
-    assert.deepEqual(matchRoute("DELETE", `/grants/${uuid}`, routes)?.params, {
+    assert.deepEqual(findRoute("DELETE", `/grants/${uuid}`, routes)?.params, {
       id: uuid,
     });
     for (const [method, path] of [
@@ -243,7 +243,7 @@ describe("matchRoute", () => {
       ["DELETE", `/grants/${uuid.toUpperCase()}`],
     ] as const)
       assert.equal(
-        matchRoute(method, path, routes),
+        findRoute(method, path, routes),
         undefined,
         `${method} ${path}`,
       );
@@ -251,7 +251,7 @@ describe("matchRoute", () => {
 
   test("every implemented route is in some caller's permission list", () => {
     const permitted = new Set(Object.values(CALLER_ROUTES).flat());
-    const route = matchRoute("GET", "/internal/virtual-key")?.route;
+    const route = findRoute("GET", "/internal/virtual-key")?.route;
     assert.ok(route && permitted.has(route.key));
   });
 });

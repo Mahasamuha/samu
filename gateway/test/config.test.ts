@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { loadConfig } from "../src/config.js";
-import { ConfigError } from "../src/errors.js";
+import { ConfigError } from "@samu/server-kit";
 
 const base = {
   ISSUER_URL: "https://idp.example.invalid/application/o/samu/",

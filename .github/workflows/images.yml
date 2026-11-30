@@ -63,7 +63,8 @@ jobs:
         include:
           - name: gateway
             image: mahasamuha/samu-gateway
-            context: gateway
+            # Repo root, so the image can include server-kit/ (all three images do).
+            context: .
             dockerfile: gateway/Dockerfile
             # Placeholders only: enough for the server to start and answer /healthz.
             smoke_env: >-
@@ -75,13 +76,13 @@ jobs:
               -e ACCOUNTS_GATEWAY_TOKEN=smoke
           - name: mcp
             image: mahasamuha/samu-mcp
-            # Repo root, so the image can include capabilities/ and skills/.
+            # Repo root, so the image can include server-kit/, capabilities/ and skills/.
             context: .
             dockerfile: mcp/Dockerfile
             smoke_env: -e BRAVE_API_KEY=smoke
           - name: accounts
             image: mahasamuha/samu-accounts
-            context: accounts
+            context: .
             dockerfile: accounts/Dockerfile
             # Placeholders only. No database runs here: /healthz must answer anyway, with db "unavailable".
             smoke_env: >-

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { OidcDiscovery } from "@samu/server-kit";
 import { cleanDisplayName, ProfileFetcher } from "../src/userinfo.js";
 
 const ISSUER = "https://idp.example.invalid/application/o/samu/";
@@ -142,6 +143,34 @@ describe("ProfileFetcher", () => {
         "the token was not sent anywhere",
       );
     }
+  });
+
+  test("a shared OidcDiscovery means one discovery fetch for the verifier and userinfo", async () => {
+    let discoveries = 0;
+    const fetchFn: typeof fetch = (input) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith("openid-configuration")) {
+        discoveries++;
+        return Promise.resolve(
+          Response.json({
+            issuer: ISSUER,
+            jwks_uri: "https://idp.example.invalid/keys",
+            userinfo_endpoint: "https://idp.example.invalid/userinfo/",
+          }),
+        );
+      }
+      return Promise.resolve(Response.json({ name: "A" }));
+    };
+    const discovery = new OidcDiscovery({ issuerUrl: ISSUER, fetchFn });
+    const fetcher = new ProfileFetcher({
+      issuerUrl: ISSUER,
+      discovery,
+      fetchFn,
+      store: { recordProfileCheck: () => Promise.resolve() },
+    });
+    await discovery.jwksUri();
+    await fetcher.refresh("p1", "Bearer t");
+    assert.equal(discoveries, 1);
   });
 
   test("refreshIfStale skips fresh checks and refreshes missing or day-old ones, once at a time", async () => {

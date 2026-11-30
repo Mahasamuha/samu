@@ -1,18 +1,21 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { HttpError } from "../src/errors.js";
+import { HttpError } from "@samu/server-kit";
+import { AccountsClient } from "../src/accountsClient.js";
 import { VirtualKeyResolver } from "../src/virtualKey.js";
 
 function setup(answer: () => Response) {
   const state = { calls: 0, time: 0 };
   const resolver = new VirtualKeyResolver({
-    accountsUrl: "http://accounts.invalid",
-    serviceToken: "service-token",
+    accounts: new AccountsClient({
+      baseUrl: "http://accounts.invalid",
+      serviceToken: "service-token",
+      fetchFn: () => {
+        state.calls++;
+        return Promise.resolve(answer());
+      },
+    }),
     ttlMs: 60_000,
-    fetchFn: () => {
-      state.calls++;
-      return Promise.resolve(answer());
-    },
     now: () => state.time,
   });
   return { resolver, state };

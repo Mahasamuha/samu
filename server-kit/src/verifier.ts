@@ -5,11 +5,21 @@ import {
   type JWTPayload,
   type JWTVerifyGetKey,
 } from "jose";
-import type { Config } from "./config.js";
 import { HttpError } from "./errors.js";
+import { log } from "./log.js";
+import { OidcDiscovery } from "./oidc.js";
 
 export interface Identity {
   subject: string;
+}
+
+/** What the verifier needs to know about the identity provider and this service's audience. */
+export interface VerifierConfig {
+  /** Issuer exactly as it appears in the token's `iss` claim. */
+  issuerUrl: string;
+  /** If unset, discovered from the issuer's OpenID configuration. */
+  jwksUrl: string | undefined;
+  audience: string;
 }
 
 // Asymmetric algorithms only; anything else in a token header is rejected.
@@ -24,14 +34,25 @@ const ALGORITHMS = [
 ];
 
 /**
- * Validates bearer tokens against the identity provider's JWKS: signature, iss, exp/nbf, and aud as one exact string.
- * The JWKS URL is discovered lazily so the gateway can start while the identity provider is down.
+ * Validates identity-provider bearer tokens against its JWKS: signature, iss, exp/nbf, and aud as one exact string.
+ * The JWKS URL is discovered lazily so a service can start while the identity provider is down; pass a shared
+ * OidcDiscovery when another component (such as userinfo) needs the same discovery document.
+ * Not for the services' own internal tokens, which have a different issuer and key source.
  */
 export class TokenVerifier {
   private jwks: Promise<JWTVerifyGetKey> | undefined;
 
-  constructor(private readonly config: Config) {}
+  constructor(
+    private readonly config: VerifierConfig,
+    private readonly discovery: OidcDiscovery = new OidcDiscovery({
+      issuerUrl: config.issuerUrl,
+    }),
+  ) {}
 
+  /**
+   * @throws HttpError 401 for a missing or invalid token, 503 `identity_provider_unavailable` when the key set
+   *   can't be fetched; anything else is a programming error and surfaces as is.
+   */
   async verify(authorization: string | undefined): Promise<Identity> {
     const token = /^Bearer\s+(\S+)$/i.exec(authorization ?? "")?.[1];
     if (!token)
@@ -51,13 +72,7 @@ export class TokenVerifier {
         requiredClaims: ["exp", "sub"],
       }));
     } catch (e) {
-      if (isIdentityProviderFailure(e))
-        throw new HttpError(
-          503,
-          "Identity provider unavailable",
-          {},
-          "identity_provider_unavailable",
-        );
+      if (isIdentityProviderFailure(e)) throw identityProviderUnavailable();
       if (e instanceof errors.JOSEError) throw invalidToken();
       throw e;
     }
@@ -68,48 +83,20 @@ export class TokenVerifier {
   }
 
   private getJwks(): Promise<JWTVerifyGetKey> {
-    this.jwks ??= this.resolveJwksUrl()
+    this.jwks ??= (
+      this.config.jwksUrl
+        ? Promise.resolve(this.config.jwksUrl)
+        : this.discovery.jwksUri()
+    )
       .then((jwksUrl) => createRemoteJWKSet(new URL(jwksUrl)))
       .catch((e: unknown) => {
         this.jwks = undefined; // retry discovery on the next request
-        console.error(
-          JSON.stringify({ event: "jwks_discovery_failed", error: String(e) }),
-        );
-        throw new HttpError(
-          503,
-          "Identity provider unavailable",
-          {},
-          "identity_provider_unavailable",
-        );
+        log("jwks_discovery_failed", {
+          error: e instanceof Error ? e.message : "unknown error",
+        });
+        throw identityProviderUnavailable();
       });
     return this.jwks;
-  }
-
-  private async resolveJwksUrl(): Promise<string> {
-    if (this.config.jwksUrl) return this.config.jwksUrl;
-    const issuer = this.config.issuerUrl;
-    const discoveryUrl = `${issuer.endsWith("/") ? issuer : `${issuer}/`}.well-known/openid-configuration`;
-    const response = await fetch(discoveryUrl, {
-      signal: AbortSignal.timeout(5_000),
-    });
-    if (!response.ok) throw new Error(`discovery returned ${response.status}`);
-    const document = (await response.json()) as {
-      issuer?: unknown;
-      jwks_uri?: unknown;
-    };
-    if (document.issuer !== issuer)
-      throw new Error(
-        `discovery issuer ${String(document.issuer)} does not match ISSUER_URL`,
-      );
-    if (typeof document.jwks_uri !== "string")
-      throw new Error("discovery document has no jwks_uri");
-    // Signing keys come from here, so a plain-http (or unparseable) location is refused.
-    if (
-      !URL.canParse(document.jwks_uri) ||
-      new URL(document.jwks_uri).protocol !== "https:"
-    )
-      throw new Error("discovery jwks_uri is not an https URL");
-    return document.jwks_uri;
   }
 }
 
@@ -126,6 +113,15 @@ function isIdentityProviderFailure(e: unknown): boolean {
     return true;
   if (e instanceof errors.JOSEError) return e.code === "ERR_JOSE_GENERIC";
   return e instanceof TypeError && e.cause != null;
+}
+
+function identityProviderUnavailable(): HttpError {
+  return new HttpError(
+    503,
+    "Identity provider unavailable",
+    {},
+    "identity_provider_unavailable",
+  );
 }
 
 function invalidToken(): HttpError {

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { SignJWT } from "jose";
-import { TokenVerifier } from "../src/auth.js";
 import { HttpError } from "../src/errors.js";
+import { TokenVerifier, type VerifierConfig } from "../src/verifier.js";
 import {
   AUDIENCE,
   ISSUER,
@@ -11,10 +11,18 @@ import {
   makeKey,
   rewriteFetch,
   signToken,
-  testConfig,
   type LocalServer,
   type TestKey,
-} from "./helpers.js";
+} from "../src/testing/index.js";
+
+function testConfig(overrides: Partial<VerifierConfig> = {}): VerifierConfig {
+  return {
+    issuerUrl: ISSUER,
+    jwksUrl: undefined,
+    audience: AUDIENCE,
+    ...overrides,
+  };
+}
 
 async function rejection(promise: Promise<unknown>): Promise<HttpError> {
   try {

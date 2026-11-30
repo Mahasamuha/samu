@@ -1,7 +1,5 @@
-import { HttpError } from "./errors.js";
-import { log } from "./logging.js";
-
-const LOOKUP_TIMEOUT_MS = 5_000;
+import { HttpError, log } from "@samu/server-kit";
+import { accountsUnavailable, type AccountsClient } from "./accountsClient.js";
 
 interface Entry {
   key: string;
@@ -9,10 +7,8 @@ interface Entry {
 }
 
 export interface VirtualKeyOptions {
-  accountsUrl: string;
-  serviceToken: string;
+  accounts: AccountsClient;
   ttlMs?: number;
-  fetchFn?: typeof fetch;
   now?: () => number;
 }
 
@@ -24,12 +20,10 @@ export interface VirtualKeyOptions {
 export class VirtualKeyResolver {
   private readonly cache = new Map<string, Entry>();
   private readonly ttlMs: number;
-  private readonly fetchFn: typeof fetch;
   private readonly now: () => number;
 
   constructor(private readonly options: VirtualKeyOptions) {
     this.ttlMs = options.ttlMs ?? 60_000;
-    this.fetchFn = options.fetchFn ?? fetch;
     this.now = options.now ?? Date.now;
   }
 
@@ -42,22 +36,11 @@ export class VirtualKeyResolver {
     const cached = this.cache.get(subject);
     if (cached && cached.expiresAt > this.now()) return cached.key;
 
-    let response: Response;
-    try {
-      response = await this.fetchFn(
-        `${this.options.accountsUrl}/internal/virtual-key`,
-        {
-          headers: {
-            authorization,
-            "x-samu-service-token": this.options.serviceToken,
-          },
-          signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
-        },
-      );
-    } catch (e) {
-      log("accounts_unreachable", { error: String(e) });
-      throw unavailable();
-    }
+    const response = await this.options.accounts.request(
+      "GET",
+      "/internal/virtual-key",
+      { authorization },
+    );
 
     if (response.status === 403) {
       await response.body?.cancel();
@@ -73,14 +56,14 @@ export class VirtualKeyResolver {
       // A 401 or 404 here, with a token the gateway just accepted, means the two services are misconfigured.
       await response.body?.cancel();
       log("accounts_rejected_lookup", { status: response.status });
-      throw unavailable();
+      throw accountsUnavailable();
     }
 
     const body = (await response.json().catch(() => undefined)) as
       { virtualKey?: unknown } | undefined;
     if (typeof body?.virtualKey !== "string" || body.virtualKey === "") {
       log("accounts_bad_lookup_response");
-      throw unavailable();
+      throw accountsUnavailable();
     }
     this.cache.set(subject, {
       key: body.virtualKey,
@@ -93,13 +76,4 @@ export class VirtualKeyResolver {
   drop(subject: string): void {
     this.cache.delete(subject);
   }
-}
-
-function unavailable(): HttpError {
-  return new HttpError(
-    503,
-    "Accounts service unavailable",
-    {},
-    "accounts_unavailable",
-  );
 }

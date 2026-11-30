@@ -61,6 +61,7 @@ app/       Android app (Gradle, Kotlin DSL)
 gateway/   Auth gateway (Node, pnpm)
 mcp/       MCP server for remote tools (Node, pnpm)
 accounts/  Accounts service: people, stored credentials, grants (Node, pnpm, Postgres)
+server-kit/  Shared server code for gateway, mcp and accounts (token verifier, errors, HTTP and config helpers)
 deploy/    Docker Compose for the gateway, Bifrost, the MCP server, accounts and Postgres; env templates
 skills/    SKILL.md instruction bundles
 capabilities/  Capability manifest that groups tools (phase 3.5)

@@ -1,4 +1,4 @@
-export class ConfigError extends Error {}
+import { ConfigError, integer, required } from "@samu/server-kit";
 
 export interface Config {
   /** Release version baked into the image; "dev" outside a CI build. */
@@ -42,12 +42,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
 }
 
-function required(env: NodeJS.ProcessEnv, name: string): string {
-  const value = env[name];
-  if (!value) throw new ConfigError(`${name} is required`);
-  return value;
-}
-
 function units(
   env: NodeJS.ProcessEnv,
   name: string,
@@ -56,18 +50,5 @@ function units(
   const value = env[name] || fallback;
   if (value !== "us" && value !== "si" && value !== "ca" && value !== "uk")
     throw new ConfigError(`${name} must be us, si, ca or uk`);
-  return value;
-}
-
-function integer(
-  env: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number,
-): number {
-  const raw = env[name];
-  if (raw === undefined || raw === "") return fallback;
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < 0)
-    throw new ConfigError(`${name} must be a non-negative integer`);
   return value;
 }
