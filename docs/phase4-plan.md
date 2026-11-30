@@ -195,11 +195,10 @@ Exit criterion as for other phases: used daily for a week by both people without
 
 ## 9. Open questions
 
-- Bifrost admin API behavior on the deployed version (V1, `docs/phase4-implementation.md`). Pinning by `key_ids` already works in the config file; the API calls and their persistence are unverified.
 - Whether the access token carries a display name (`name` or `preferred_username`; V2). Fallback: set it with the accounts CLI.
 - Whether the second person needs anything beyond the identity provider's existing sign-in (local accounts in Asterism exist but aren't needed if they're in the identity provider).
 
-Resolved: ORM (Drizzle), per-principal Anthropic keys (kept), the Bifrost MCP spike (dropped), app link vs custom scheme (custom scheme, §6).
+Resolved: Bifrost's admin API (V1, `docs/phase4-notes.md`), ORM (Drizzle), per-principal Anthropic keys (kept), the Bifrost MCP spike (dropped), app link vs custom scheme (custom scheme, §6).
 
 ## 10. Docs updated at kickoff (2026-11-30)
 

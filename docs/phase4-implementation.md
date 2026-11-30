@@ -40,7 +40,7 @@ Accounts is not on `tools`; MCP is not on `llm` or `db`.
 
 ## Verification tasks (before the dependent WP)
 
-- **V1 — Bifrost admin API on the deployed version** (v2.3.1 in `deploy/compose.yaml` at kickoff; blocks WP-2). On the workstation dev stack (`compose.build.yaml`), confirm: create an Anthropic provider key via API; create a VK with chosen `value`, `provider_configs[].key_ids`, `allowed_models`, budget; update a VK's `key_ids`; read VK spend. Also whether API-made changes survive restart when `config.json` is mounted read-only (config store in `bifrost-data`), and whether config-file entries get re-applied over them. Record in `docs/phase4-notes.md`. If VK `value` can't be chosen, accounts stores the generated one.
+- **V1 — Bifrost admin API on the deployed version** — done 2026-11-30, results and WP-2 consequences in `docs/phase4-notes.md` (v2.3.1 in `deploy/compose.yaml` at kickoff; blocks WP-2). On the workstation dev stack (`compose.build.yaml`), confirm: create an Anthropic provider key via API; create a VK with chosen `value`, `provider_configs[].key_ids`, `allowed_models`, budget; update a VK's `key_ids`; read VK spend. Also whether API-made changes survive restart when `config.json` is mounted read-only (config store in `bifrost-data`), and whether config-file entries get re-applied over them. Record in `docs/phase4-notes.md`. If VK `value` can't be chosen, accounts stores the generated one.
 - **V2 — token claims** (blocks WP-2 display name). Decode an access token from the phone; note whether `name`/`preferred_username` is present. Record in phase4-notes.
 
 ## Work packages
