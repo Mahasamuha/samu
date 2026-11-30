@@ -1,13 +1,13 @@
 name: Publish server images
 
-# The auth gateway and the MCP server, published to Docker Hub so the home server only pulls them
-# (deploy/README.md). Neither image holds configuration: everything comes from env at runtime.
+# The auth gateway, the MCP server and the accounts service, published to Docker Hub so the home server only pulls them
+# (deploy/README.md). No image holds configuration: everything comes from env at runtime.
 on:
   workflow_dispatch:
   push:
     branches: [main]
 
-# One version for both images, computed by the first job; tags are pushed from here, so runs never overlap.
+# One version for all images, computed by the first job; tags are pushed from here, so runs never overlap.
 concurrency:
   group: images-main
   cancel-in-progress: false
@@ -75,6 +75,29 @@ jobs:
             context: .
             dockerfile: mcp/Dockerfile
             smoke_env: -e BRAVE_API_KEY=smoke
+          - name: accounts
+            image: mahasamuha/samu-accounts
+            context: accounts
+            dockerfile: accounts/Dockerfile
+            # Placeholders only. No database runs here: /healthz must answer anyway, with db "unavailable".
+            smoke_env: >-
+              -e DATABASE_HOST=127.0.0.1
+              -e DATABASE_PORT=9
+              -e DATABASE_USER=smoke
+              -e DATABASE_NAME=smoke
+              -e DATABASE_PASSWORD_FILE=/run/secrets/missing
+              -e ACCOUNTS_MASTER_KEY=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
+              -e ACCOUNTS_MASTER_KEY_VERSION=1
+              -e ACCOUNTS_GATEWAY_TOKEN=smoke-smoke-smoke-smoke-smoke-smoke-gw
+              -e ACCOUNTS_MCP_TOKEN=smoke-smoke-smoke-smoke-smoke-smoke-mcp
+              -e ISSUER_URL=https://issuer.invalid/
+              -e JWKS_URL=https://issuer.invalid/jwks
+              -e AUDIENCE=smoke
+              -e PUBLIC_BASE_URL=https://gateway.invalid
+              -e BIFROST_ADMIN_URL=http://127.0.0.1:9
+              -e DEFAULT_BUDGET_USD=1
+              -e DEFAULT_BUDGET_RESET=1M
+              -e ALLOWED_MODELS=smoke
 
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0

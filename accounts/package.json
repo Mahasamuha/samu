@@ -1,0 +1,35 @@
+{
+  "name": "assistant-accounts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Accounts service: principals, encrypted credentials and grants for the assistant.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@10.33.2",
+  "scripts": {
+    "build": "tsc -p .",
+    "typecheck": "tsc -p . --noEmit && tsc -p test --noEmit",
+    "test": "rm -rf build-test && tsc -p test && node --test \"build-test/test/**/*.test.js\"",
+    "start": "node dist/index.js",
+    "lint": "oxlint --type-aware src test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "drizzle-orm": "0.45.4",
+    "jose": "6.2.12",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "@types/pg": "8.23.1",
+    "drizzle-kit": "0.31.11",
+    "oxlint": "1.90.0",
+    "oxlint-tsgolint": "7.0.2005",
+    "prettier": "3.9.10",
+    "typescript": "7.0.2"
+  }
+}

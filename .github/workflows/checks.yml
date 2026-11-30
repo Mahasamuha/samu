@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        unit: [gateway, mcp]
+        unit: [gateway, mcp, accounts]
     defaults:
       run:
         working-directory: ${{ matrix.unit }}

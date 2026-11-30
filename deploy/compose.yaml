@@ -1,5 +1,5 @@
-# Auth gateway + Bifrost + MCP server. Real values live in deploy/local/ and deploy/.env (both gitignored);
-# see README.md for setup. The gateway and MCP images are pulled from Docker Hub (published by
+# Auth gateway + Bifrost + MCP server + accounts service + its Postgres. Real values live in deploy/local/ and
+# deploy/.env (both gitignored); see README.md for setup. The gateway, MCP and accounts images are pulled from Docker Hub (published by
 # .github/workflows/images.yml); compose.build.yaml builds them from source instead, for development.
 name: assistant
 
@@ -37,6 +37,7 @@ services:
     networks:
       - llm
       - tools
+      - control
 
   # Remote tools (plan §4b step 4). Like Bifrost: no ports, reachable only from the gateway; needs
   # outbound access for the search API. It reads untrusted web content, so it gets its own network
@@ -62,6 +63,60 @@ services:
       - no-new-privileges:true
     networks:
       - tools
+      - resolve
+
+  # Principals, encrypted credentials and grants (docs/phase4-plan.md). Reachable only from the gateway (control)
+  # and the MCP server (resolve), each with its own service token; talks to Bifrost's admin API over llm and to
+  # Postgres over db. No ports.
+  accounts:
+    image: mahasamuha/samu-accounts:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    env_file: local/accounts.env
+    environment:
+      PORT: "8080"
+      DATABASE_HOST: postgres
+      DATABASE_USER: accounts
+      DATABASE_NAME: accounts
+      DATABASE_PASSWORD_FILE: /run/secrets/postgres-password
+    secrets:
+      - postgres-password
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - postgres
+    networks:
+      - control
+      - resolve
+      - llm
+      - db
+
+  # The accounts service's only database. Holds encrypted credentials; back up the accounts-db volume (README).
+  postgres:
+    image: postgres:17.11-alpine3.24
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: accounts
+      POSTGRES_DB: accounts
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+    secrets:
+      - postgres-password
+    volumes:
+      - accounts-db:/var/lib/postgresql/data
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql
+    # The entrypoint starts as root to fix data-directory ownership, then drops to the postgres user.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - db
 
   bifrost:
     image: maximhq/bifrost:v2.3.1
@@ -75,11 +130,23 @@ services:
     networks:
       - llm
 
-# Two networks so the gateway is the only container that reaches both Bifrost and the MCP server.
+# Separate networks so each container reaches only what it needs: the gateway is the only one on both llm and
+# tools; the MCP server can reach accounts (resolve) but never Bifrost or Postgres; only accounts reaches Postgres.
 networks:
   llm: {}
   tools: {}
+  control: {}
+  resolve: {}
+  # No outbound access: Postgres never needs it.
+  db:
+    internal: true
+
+# One file shared by Postgres and accounts, so the database password is set in one place and never in an env var.
+secrets:
+  postgres-password:
+    file: local/postgres-password
 
 volumes:
   gateway-logs: {}
   bifrost-data: {}
+  accounts-db: {}

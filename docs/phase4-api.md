@@ -402,7 +402,7 @@ Expired rows are deleted on startup and hourly.
 
 ### Encryption
 
-AES-256-GCM with a random 96-bit nonce. The associated data is `<table>|<row owner principal id>|<connector id or "">`, so a ciphertext copied to another row, or another table, fails to decrypt. `ACCOUNTS_MASTER_KEY` holds the current key (base64, 32 bytes) and `ACCOUNTS_MASTER_KEY_VERSION` its version. Rotation: start with the new key and version plus the old key as `ACCOUNTS_MASTER_KEY_PREVIOUS`; a CLI command re-encrypts the remaining rows, after which the old key is removed.
+AES-256-GCM with a random 96-bit nonce. The associated data is `<table>|<row owner principal id>|<connector id or "">`, so a ciphertext copied to another row, or another table, fails to decrypt. `ACCOUNTS_MASTER_KEY` holds the current key (base64, 32 bytes) and `ACCOUNTS_MASTER_KEY_VERSION` its version. Rotation: start with the new key and version (the old version + 1) plus the old key as `ACCOUNTS_MASTER_KEY_PREVIOUS`, whose version is taken to be the current one minus 1; a CLI command re-encrypts the remaining rows, after which the old key is removed.
 
 ## 9. Configuration
 
@@ -410,6 +410,6 @@ Placeholders go in `deploy/*.env.example`; real values stay in `deploy/local/`.
 
 **Gateway** (added): `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`, `PUBLIC_BASE_URL`, `APP_CONNECT_REDIRECT` (default above), `RATE_LIMIT_WRITE_PER_MINUTE`, `RATE_LIMIT_WRITE_BURST`, `LOG_BODY_SUBJECTS` (subjects whose bodies may be logged, comma-separated; unset logs none, debug mode included). Removed in WP-2: `UPSTREAM_VIRTUAL_KEY`.
 
-**Accounts**: `PORT`, `DATABASE_URL`, `ACCOUNTS_MASTER_KEY`, `ACCOUNTS_MASTER_KEY_VERSION`, `ACCOUNTS_MASTER_KEY_PREVIOUS` (rotation only), `ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN`, `ISSUER_URL`, `JWKS_URL` (optional), `AUDIENCE`, `PUBLIC_BASE_URL`, `BIFROST_ADMIN_URL`, `DEFAULT_BUDGET_USD`, `DEFAULT_BUDGET_RESET`, `ALLOWED_MODELS`, `CONSTELLATION_MCP_URL` (optional), plus the `SEED_*` values while seeding.
+**Accounts**: `PORT`, `DATABASE_HOST`, `DATABASE_PORT` (default 5432), `DATABASE_USER`, `DATABASE_NAME`, `DATABASE_PASSWORD_FILE` (a compose secret shared with Postgres, read per connection), `ACCOUNTS_MASTER_KEY`, `ACCOUNTS_MASTER_KEY_VERSION`, `ACCOUNTS_MASTER_KEY_PREVIOUS` (rotation only), `ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN`, `ISSUER_URL`, `JWKS_URL` (optional), `AUDIENCE`, `PUBLIC_BASE_URL`, `BIFROST_ADMIN_URL`, `DEFAULT_BUDGET_USD`, `DEFAULT_BUDGET_RESET`, `ALLOWED_MODELS`, `CONSTELLATION_MCP_URL` (optional), plus the `SEED_*` values while seeding.
 
 **MCP** (added): `ACCOUNTS_URL`, `ACCOUNTS_MCP_TOKEN`, `ISSUER_URL`, `JWKS_URL` (optional), `AUDIENCE`. Removed after the WP-3 import is verified: `BRAVE_API_KEY`, `PIRATE_WEATHER_API_KEY`, `PLEX_*`.

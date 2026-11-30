@@ -1,6 +1,6 @@
-# Deploy: auth gateway + Bifrost + MCP server
+# Deploy: auth gateway + Bifrost + MCP server + accounts
 
-Three containers on two private networks (gateway + Bifrost, gateway + MCP), so only the gateway reaches both. Only the gateway publishes a port, and only to the address in `GATEWAY_BIND` (loopback by default), so the reverse proxy is its only way in. Bifrost and the MCP server publish nothing.
+Five containers on private networks: `llm` (gateway, Bifrost, accounts), `tools` (gateway, MCP), `control` (gateway, accounts), `resolve` (MCP, accounts) and `db` (accounts, Postgres; no outbound access). The MCP server can reach accounts but never Bifrost or Postgres; only accounts reaches Postgres. Only the gateway publishes a port, and only to the address in `GATEWAY_BIND` (loopback by default), so the reverse proxy is its only way in. Everything else publishes nothing. The accounts service is scaffolding so far: it runs migrations and answers `/healthz`, and no other container uses it yet.
 
 ```
 phone ──HTTPS──▶ reverse proxy ──▶ gateway (:8080 in container) ──┬─ /v1/responses ─▶ bifrost:8080 ──▶ Anthropic
@@ -13,12 +13,16 @@ phone ──HTTPS──▶ reverse proxy ──▶ gateway (:8080 in container) 
 |---|---|---|
 | `.env.example` | `.env` | `GATEWAY_BIND` (host address and port for the reverse proxy), `BRAVE_API_KEY` (the MCP server's web search), `PIRATE_WEATHER_API_KEY` (optional: the server's weather), `PLEX_*` (optional: the music lookup) |
 | `gateway.env.example` | `local/gateway.env` | Issuer, audience, virtual key, rate limits, body-log retention |
+| `accounts.env.example` | `local/accounts.env` | Master encryption key, per-caller service tokens, issuer and audience, Bifrost admin URL, default budget and model allowlist |
+| (none; generated) | `local/postgres-password` | Database password, one line. A compose secret shared by Postgres and accounts |
 | `bifrost.env.example` | `local/bifrost.env` | Anthropic API key, virtual key |
 | `bifrost/config.example.json` | `local/bifrost-config.json` | Bifrost config: provider key, virtual key name, model allowlist, budget |
 
 The optional `PLEX_*` settings enable `music_find`, which the phone's `play_music` calls privately to get the exact names in your Plex music library. Get the token through plex.tv's PIN flow: it creates a "Samu" device in your account that you can revoke at any time. The MCP container must be able to reach the Plex server's LAN address; use its IP in `PLEX_URL`, since containers can't resolve `.local` (mDNS) names. Plex's certificate is issued for a `*.plex.direct` name, not the LAN address, so set `PLEX_TLS_NAME` to that name; the certificate is still fully verified.
 
-Secrets stay in the env files. The Bifrost config refers to them as `env.ANTHROPIC_API_KEY` and `env.BIFROST_VIRTUAL_KEY`.
+Secrets stay in the env files, except the database password, which is a compose secret file. The Bifrost config refers to them as `env.ANTHROPIC_API_KEY` and `env.BIFROST_VIRTUAL_KEY`.
+
+Compose bind-mounts a secret file with its host permissions, and the two containers read it as different users (Postgres as `postgres`, accounts as `node`), so the file must be world-readable (`chmod 644`). Protect it on the host with the directory instead: `chmod 700 local`.
 
 ## Setup
 
@@ -26,9 +30,10 @@ Secrets stay in the env files. The Bifrost config refers to them as `env.ANTHROP
    ```sh
    echo "sk-bf-$(openssl rand -hex 24)"
    ```
+   For accounts, generate the master key (`openssl rand -base64 32`), the database password (`openssl rand -hex 24 > local/postgres-password`) and the two service tokens (`openssl rand -hex 32` each).
 2. In `local/bifrost-config.json`, set the virtual key name and the monthly budget (`max_limit`, in dollars).
 3. Set a spend limit on the Anthropic Console workspace too, as a backstop.
-4. Start the stack. The gateway and MCP images come from Docker Hub (`mahasamuha/samu-gateway`, `mahasamuha/samu-mcp`), published by `.github/workflows/images.yml` on every push to `main`; only the `deploy/` directory is needed on the server:
+4. Start the stack. The gateway, MCP and accounts images come from Docker Hub (`mahasamuha/samu-gateway`, `mahasamuha/samu-mcp`, `mahasamuha/samu-accounts`), published by `.github/workflows/images.yml` on every push to `main`; only the `deploy/` directory is needed on the server:
    ```sh
    docker compose pull && docker compose up -d
    ```
@@ -36,7 +41,7 @@ Secrets stay in the env files. The Bifrost config refers to them as `env.ANTHROP
    ```sh
    docker compose -f compose.yaml -f compose.build.yaml up -d --build
    ```
-   Every push to `main` gets a semantic version (tag `vX.Y.Z`, computed by `.github/scripts/next-version.sh` from conventional-commit subjects), and both images are published as `X.Y.Z`, `X.Y`, `latest` and `sha-<commit>`. `curl <gateway>/healthz` shows which version is running.
+   Every push to `main` gets a semantic version (tag `vX.Y.Z`, computed by `.github/scripts/next-version.sh` from conventional-commit subjects), and all images are published as `X.Y.Z`, `X.Y`, `latest` and `sha-<commit>`. `curl <gateway>/healthz` shows which version is running.
 5. Point the reverse proxy at `GATEWAY_BIND` (see below).
 
 The Bifrost config keeps these settings on purpose:
@@ -77,6 +82,7 @@ Check it from outside once it's up: `curl https://<gateway-host>/healthz` return
   ```
 - **Body logs:** hourly JSONL files in the `gateway-logs` volume (`/app/logs`), deleted after `LOG_BODY_RETENTION`.
 - **Costs and budget:** the Bifrost dashboard. It has no login in this setup, so it's never published by default. See `compose.admin.yaml` for temporary loopback access over an SSH tunnel.
-- **Updates:** `docker compose pull && docker compose up -d` picks up the latest gateway and MCP images. Bifrost and the Node base images are pinned; bump their tags in `compose.yaml` and the Dockerfiles deliberately.
+- **Updates:** `docker compose pull && docker compose up -d` picks up the latest gateway, MCP and accounts images. Bifrost, Postgres and the Node base images are pinned; bump their tags in `compose.yaml` and the Dockerfiles deliberately.
 - **Publishing** needs a `DOCKERHUB_TOKEN` secret in the GitHub repo (a Docker Hub access token for `mahasamuha` with read/write).
 - **MCP image build:** the MCP image bundles `capabilities/` and `skills/` from the repo root (it serves them as the `capability://index` resource), so its build context is the repo root: `docker build -f mcp/Dockerfile .`. `compose.build.yaml` and the workflow do this already. `CAPABILITIES_FILE` and `SKILLS_DIR` override the baked-in paths; an invalid manifest stops the server at startup.
+- **Accounts backup:** the `accounts-db` volume holds every stored credential, encrypted. Back it up (for example `docker compose exec postgres pg_dump -U accounts accounts > accounts.sql`, then copy the dump off the host). Store `ACCOUNTS_MASTER_KEY` separately from those backups: the backups are useless without it, and if the key is lost every stored credential is lost with it. The accounts container applies schema migrations itself at startup; `docker compose down -v` deletes the database.
