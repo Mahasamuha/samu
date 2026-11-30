@@ -1,12 +1,13 @@
 package com.mahasamuha.assistant.weather
 
+import com.mahasamuha.assistant.net.disconnectingAfter
+import com.mahasamuha.assistant.net.openConnection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.Locale
@@ -46,15 +47,10 @@ class OpenMeteoWeather {
     }
 
     private fun get(url: String): String {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        try {
-            connection.connectTimeout = 5_000
-            connection.readTimeout = 10_000
+        openConnection(url, method = "GET", readTimeoutMs = 10_000).disconnectingAfter { connection ->
             val status = connection.responseCode
             if (status != HttpURLConnection.HTTP_OK) throw IOException("Forecast service returned $status")
             return connection.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            connection.disconnect()
         }
     }
 

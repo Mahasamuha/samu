@@ -7,6 +7,7 @@ import com.mahasamuha.assistant.llm.ToolDefinition
 import com.mahasamuha.assistant.tools.ActionTool
 import com.mahasamuha.assistant.tools.Confirmation
 import com.mahasamuha.assistant.tools.PendingAction
+import com.mahasamuha.assistant.tools.objectSchema
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,42 +28,17 @@ class MusicControlTool(
             name = "music_control",
             description = "Control music playback: play, pause, skip, volume, or move it to another speaker. The phone reports it.",
             inputSchema =
-                JSONObject()
-                    .put("type", "object")
-                    .put(
-                        "properties",
-                        JSONObject()
-                            .put(
-                                "action",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("enum", JSONArray(ACTIONS))
-                                    .put("description", "What to do."),
-                            ).put(
-                                "volume",
-                                JSONObject()
-                                    .put("type", "integer")
-                                    .put("minimum", 0)
-                                    .put("maximum", 100)
-                                    .put("description", "Percent, for set_volume."),
-                            ).put(
-                                "steps",
-                                JSONObject()
-                                    .put("type", "integer")
-                                    .put("minimum", 1)
-                                    .put("maximum", 10)
-                                    .put(
-                                        "description",
-                                        "For volume_up / volume_down: how many steps, when the user says a number (\"up by 3\"). Omit otherwise.",
-                                    ),
-                            ).put(
-                                "speaker",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("description", "For move_to_speaker: the speaker or room the user named, or \"phone\"."),
-                            ),
-                    ).put("required", JSONArray().put("action"))
-                    .put("additionalProperties", false),
+                objectSchema {
+                    enum("action", ACTIONS, "What to do.", required = true)
+                    integer("volume", "Percent, for set_volume.", minimum = 0, maximum = 100)
+                    integer(
+                        "steps",
+                        "For volume_up / volume_down: how many steps, when the user says a number (\"up by 3\"). Omit otherwise.",
+                        minimum = 1,
+                        maximum = 10,
+                    )
+                    string("speaker", "For move_to_speaker: the speaker or room the user named, or \"phone\".")
+                },
             annotations = ToolAnnotations(title = "Music control", readOnlyHint = false, destructiveHint = false, openWorldHint = false),
         )
 

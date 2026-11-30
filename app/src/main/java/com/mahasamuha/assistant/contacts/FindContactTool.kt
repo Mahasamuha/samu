@@ -3,6 +3,7 @@ package com.mahasamuha.assistant.contacts
 import com.mahasamuha.assistant.llm.ToolAnnotations
 import com.mahasamuha.assistant.llm.ToolDefinition
 import com.mahasamuha.assistant.tools.ReadOnlyTool
+import com.mahasamuha.assistant.tools.objectSchema
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -21,18 +22,9 @@ class FindContactTool(
                     "phone numbers and number types (mobile, home, work). If nothing matches, returns contacts whose names " +
                     "sound similar, marked approximate.",
             inputSchema =
-                JSONObject()
-                    .put("type", "object")
-                    .put(
-                        "properties",
-                        JSONObject().put(
-                            "name",
-                            JSONObject()
-                                .put("type", "string")
-                                .put("description", "The name as the user said it, e.g. \"Sam\" or \"Sam Lee\"."),
-                        ),
-                    ).put("required", JSONArray().put("name"))
-                    .put("additionalProperties", false),
+                objectSchema {
+                    string("name", "The name as the user said it, e.g. \"Sam\" or \"Sam Lee\".", required = true)
+                },
             annotations = ToolAnnotations(title = "Find contact", readOnlyHint = true, openWorldHint = false),
         )
 

@@ -7,6 +7,7 @@ import com.mahasamuha.assistant.remote.McpClient
 import com.mahasamuha.assistant.tools.ActionTool
 import com.mahasamuha.assistant.tools.Confirmation
 import com.mahasamuha.assistant.tools.PendingAction
+import com.mahasamuha.assistant.tools.objectSchema
 import com.mahasamuha.assistant.voice.TAG
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -34,43 +35,22 @@ class PlayMusicTool(
             name = "play_music",
             description = "Start music from the user's library in Symfonium, on the phone or a named speaker. The phone reports it.",
             inputSchema =
-                JSONObject()
-                    .put("type", "object")
-                    .put(
-                        "properties",
-                        JSONObject()
-                            .put(
-                                "kind",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("enum", JSONArray(KINDS))
-                                    .put(
-                                        "description",
-                                        "What the user asked for. \"current\" is what's already playing (\"play it in the office\", " +
-                                            "\"put this on the Sonos\"), with speaker. \"mix\" is only for music without any name " +
-                                            "(\"play some music\", \"shuffle my library\").",
-                                    ),
-                            ).put(
-                                "name",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("description", "As the user said it. Required unless kind is mix or current."),
-                            ).put(
-                                "artist",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("description", "Only if the user said it."),
-                            ).put(
-                                "speaker",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put(
-                                        "description",
-                                        "A speaker or room the user named, e.g. \"office\"; \"phone\" for this phone. Omit to keep the current output.",
-                                    ),
-                            ),
-                    ).put("required", JSONArray().put("kind"))
-                    .put("additionalProperties", false),
+                objectSchema {
+                    enum(
+                        "kind",
+                        KINDS,
+                        "What the user asked for. \"current\" is what's already playing (\"play it in the office\", " +
+                            "\"put this on the Sonos\"), with speaker. \"mix\" is only for music without any name " +
+                            "(\"play some music\", \"shuffle my library\").",
+                        required = true,
+                    )
+                    string("name", "As the user said it. Required unless kind is mix or current.")
+                    string("artist", "Only if the user said it.")
+                    string(
+                        "speaker",
+                        "A speaker or room the user named, e.g. \"office\"; \"phone\" for this phone. Omit to keep the current output.",
+                    )
+                },
             annotations = ToolAnnotations(title = "Play music", readOnlyHint = false, destructiveHint = false, openWorldHint = false),
         )
 

@@ -3,6 +3,7 @@ package com.mahasamuha.assistant.capabilities
 import com.mahasamuha.assistant.llm.ToolAnnotations
 import com.mahasamuha.assistant.llm.ToolDefinition
 import com.mahasamuha.assistant.tools.ReadOnlyTool
+import com.mahasamuha.assistant.tools.objectSchema
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -19,13 +20,9 @@ class UseCapabilityTool(
             name = NAME,
             description = "Make a capability listed under Capabilities available. Its tools can be called from the next step.",
             inputSchema =
-                JSONObject()
-                    .put("type", "object")
-                    .put(
-                        "properties",
-                        JSONObject()
-                            .put("id", JSONObject().put("type", "string").put("description", "The capability id, as listed.")),
-                    ).put("required", JSONArray().put("id")),
+                objectSchema(additionalProperties = null) {
+                    string("id", "The capability id, as listed.", required = true)
+                },
             annotations = ToolAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true, openWorldHint = false),
         )
 
