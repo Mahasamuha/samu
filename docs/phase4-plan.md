@@ -1,6 +1,6 @@
 # Phase 4 — Principals, credentials, and connectors (plan)
 
-Status: planned 2026-10-31, nothing built. This becomes phase 4; screen context moves to phase 5 and the old phase 5 (gaps) to phase 6. `docs/plan.md` §5 was renumbered when phase 3.5 started (2026-10-31); update the CLAUDE.md "Current phase" section in the change that starts this work. Builds on phase 3.5 (`docs/phase3.5-plan.md`).
+Status: started 2026-11-30 (kickoff docs, WP-K); nothing built yet. Planned 2026-10-31; revised at kickoff with the review in `docs/phase4-implementation.md`. Builds on phase 3.5 (`docs/phase3.5-plan.md`, done). Work packages: `docs/phase4-implementation.md`. Routes, payloads, errors and schema: `docs/phase4-api.md`, which wins over this file on details.
 
 ## 1. Goal
 
@@ -21,7 +21,8 @@ Non-goals for this phase:
 
 | Decision | Rationale |
 |---|---|
-| Identity = identity-provider `sub` | The gateway already verifies it on every request and rate-limits by it. A principal row is created on first authenticated request; no separate sign-up. |
+| Identity = identity-provider `sub` | The gateway already verifies it on every request and rate-limits by it. A principal row is created on first authenticated request; no separate sign-up. Other phones only ever see an internal principal id and display name, never the `sub`. |
+| Every service verifies the user's token itself (2026-11-30) | The gateway forwards the phone's bearer token to the MCP service and accounts; each verifies it (JWKS, `iss`, `aud`, `exp`) and takes the principal from `sub`. No trusted principal header exists, so there is nothing to strip or spoof. The MCP container reads untrusted web content and can now reach accounts, which is why this is mandatory rather than defense in depth. Each caller also presents its own service token to accounts, which limits it to its own routes. |
 | Secrets never reach a phone | Unchanged non-negotiable. Keys are entered on the phone and sent once, write-only; OAuth tokens for upstream services are held only on the server. |
 | API-key credentials are shareable | Grant = (grantee, connector, credential). Only the credential's owner can create or revoke one. |
 | OAuth connections are **never** shareable | The data model has no grant path for them, not a hidden one. A connection is a person's account on another service. |
@@ -30,6 +31,11 @@ Non-goals for this phase:
 | Connector catalog lives in code | Predefined connectors only; a catalog entry is a reviewed code change, not a database row. |
 | Control plane separate from tool execution | The MCP container reads untrusted web content and stays isolated (no master key, no database, no Bifrost admin access). A new **accounts** service owns secrets. |
 | Bifrost: one virtual key per principal | Budgets and cost tracking per person. The Anthropic key behind it is a credential like any other: the principal's own, or one granted to them. |
+| Anthropic keys resolve at provisioning time (2026-11-30) | Bifrost pins a virtual key to provider keys (`key_ids`), so LLM credential resolution happens when keys and grants change, not per request: each such change re-pins the affected virtual keys before it returns, so revocation still takes effect on the next request. Full per-person Anthropic keys were kept (own key → own provider key; granted key → the owner's). |
+| Catalog lives in accounts only (2026-11-30) | The MCP service knows only which connector each of its built-in tools needs. Everything else (upstream URL, tool allowlist, confirmation templates, capability text) reaches it in accounts' resolve response. |
+| Drizzle for the accounts service (2026-10-31) | Typed schema and generated SQL migrations without Prisma's engine binary. |
+| No Bifrost MCP-gateway spike (2026-10-31) | Build our own (§8). Bifrost's MCP gateway would tie connectors to Bifrost and put untrusted upstream content in the same container as its admin API; the saving didn't justify the spike. |
+| Body logs kept only for allowlisted subjects (2026-11-30) | The gateway's body log and debug toggle capture prompts and replies (contacts, texts, location). With a second person they would capture that person's too. `LOG_BODY_SUBJECTS` limits both to listed subjects; unset logs no bodies. |
 | Constellation is the first OAuth MCP connector | It sits behind Asterism, so the full OAuth path (start, callback, token storage, refresh) is exercised against a server we control before any third-party one. |
 
 ## 3. Concepts
@@ -54,7 +60,7 @@ Every tool call and every LLM request logs the credential ID used (never the sec
 
 ```
 Phone ── HTTPS + bearer ──▶ Reverse proxy ──▶ Auth gateway
-                                                 │  verifies JWT, sets X-Samu-Principal (strips any inbound copy)
+                                                 │  verifies JWT, forwards the bearer; each service re-verifies it
                          ┌───────────────────────┼─────────────────────────┐
                          ▼                       ▼                         ▼
                    Bifrost (llm net)       MCP service (tools net)   Accounts service (new)
@@ -69,20 +75,21 @@ Phone ── HTTPS + bearer ──▶ Reverse proxy ──▶ Auth gateway
 
 ### Auth gateway
 
-- After verifying the JWT, set the principal on every upstream request. Strip any inbound header with that name first.
-- `/v1/responses`: look up the principal's virtual key from accounts (short in-memory cache, e.g. 60 s) instead of the static `UPSTREAM_VIRTUAL_KEY`. No virtual key means 403 with a clear error the app can speak.
-- Defense in depth (recommended): forward the verified JWT to accounts and the MCP service too and let them re-verify, rather than trusting the header alone. The accounts service is the one that matters most here.
-- New routes, each added to the allowlist and to `docs/plan.md` deliberately:
+- After verifying the JWT, forward the phone's `Authorization` header to the MCP service and accounts, which verify it again (§2). To accounts it also sends its service token.
+- `/v1/responses`: look up the principal's virtual key from accounts (in-memory cache, 60 s, dropped on an upstream 401/403) instead of the static `UPSTREAM_VIRTUAL_KEY`. No virtual key means 403 `no_model_access`, which the app speaks.
+- `GET /connect/callback` is handled in the gateway: it calls accounts (JSON in, JSON out), then sends its own 302 to a fixed app URI from its config. The gateway still forwards only `content-type` from upstream, so no `location` header from accounts could pass through anyway.
+- Routes are matched by method and path pattern, path parameters validated before forwarding. Credential, grant and connect writes take a second, stricter rate limit.
+- New routes, each added to the allowlist and to `docs/plan.md` deliberately when its work package ships (payloads in `docs/phase4-api.md`):
 
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /connectors` | bearer | Catalog with per-principal status: connected (own), shared to you (with owner), available, not available |
 | `PUT /credentials/{connector}` | bearer | Set or replace an API key. Body is the key; response is status only |
 | `DELETE /credentials/{connector}` | bearer | Remove own key or OAuth connection |
-| `POST /grants` / `DELETE /grants/{id}` / `GET /grants` | bearer | Owner manages grants on own API-key credentials |
-| `POST /connect/{connector}/start` | bearer | Returns the upstream authorization URL with a signed, short-lived, single-use `state` |
-| `GET /connect/callback` | **public** | Upstream redirect target. Protected by `state` + PKCE. Exchanges the code, stores tokens, then redirects to the app |
-| `GET /.well-known/samu-client.json` (name TBD) | public | CIMD client metadata document for Samu as an OAuth client to upstream servers |
+| `POST /grants` / `DELETE /grants/{id}` / `GET /grants` | bearer | Owner manages grants on own API-key credentials. `GET` also returns the known principals for the grantee picker |
+| `POST /connect/{connector}/start` | bearer | Returns the upstream authorization URL with a random, short-lived, single-use `state` (stored hashed) |
+| `GET /connect/callback` | **public** | Upstream redirect target. Protected by `state` + PKCE. Accounts exchanges the code and stores tokens; the gateway then redirects to the app |
+| `GET /oauth/client-metadata.json` | public | CIMD (Client ID Metadata Document) for Samu as an OAuth client to upstream servers; built by the gateway |
 
 ### Accounts service (new)
 
@@ -90,31 +97,35 @@ Phone ── HTTPS + bearer ──▶ Reverse proxy ──▶ Auth gateway
 - Postgres. Persistent volume; backed up with the rest of the server.
 - Owns: principals, credentials, grants, OAuth connections, pending OAuth flows, principal → Bifrost virtual key mapping.
 - On the `llm` network as well, for Bifrost's admin API (provisioning virtual keys and provider keys). It is not internet-facing directly, which is why this is acceptable here and not in the gateway.
-- Internal API for the MCP service: `resolve(principal, connector)` returns the secret or a fresh access token for that one call. The MCP service caches nothing past the request.
+- Owns the connector catalog (§5).
+- Internal API for the MCP service: `POST /internal/resolve` returns, for the principal and the connectors that request needs, the secret or a fresh access token, plus for OAuth connectors the upstream URL, tool allowlist, confirmation templates and capability text. The MCP service caches nothing past the request except upstream tool definitions (never tokens).
+- Network topology: accounts sits on `control` (with the gateway), `resolve` (with MCP), `llm` (Bifrost admin) and `db` (Postgres). MCP never reaches Bifrost or the database (`docs/phase4-implementation.md`).
 - Token refresh: serialized per connection (row lock or advisory lock), because refresh tokens rotate and a race loses the connection.
 
 ### Encryption at rest
 
 - One master key from env (`ACCOUNTS_MASTER_KEY`), never in the database or image.
-- AES-256-GCM per secret, random 96-bit nonce, the row's (principal, connector) as associated data so a ciphertext can't be moved to another row.
+- AES-256-GCM per secret, random 96-bit nonce, the row's table, principal and connector as associated data so a ciphertext can't be moved to another row or table.
 - Key version stored per row, so the master key can be rotated by re-encrypting.
 - No KMS or Vault. Overkill for this deployment.
 
 ### MCP service
 
-- `buildServer()` becomes `buildServer(principal)`. Tools register only when accounts resolves a credential for their connector, so availability per person falls out of resolution.
+- Verifies the forwarded token (same checks as the gateway). `buildServer()` becomes `buildServer(principal)`. Tools register only when accounts resolves a credential for their connector, so availability per person falls out of resolution.
 - Per-principal availability reaches the phone through `capability://index` (phase 3.5): the index lists only capabilities whose required remote tools registered for this principal. Connector capabilities come from the accounts catalog; their text never comes from upstream servers. The phone's index cache is keyed to the principal and deleted on sign-out.
 - Existing tools (`web_search`, `get_weather`, `music_find`) read their key from accounts instead of env. Env keys become a migration path only (§8 step 2), then go away.
 - New: an MCP client to upstream connectors. For each connected upstream, it fetches `tools/list`, keeps the catalog's allowlisted tools, namespaces them (`constellation__read_file`), and forwards `tools/call` with the principal's token for that upstream.
 - Upstream tool annotations are not trusted for confirmation. The catalog sets `readOnlyHint` and the confirmation template (`_meta`, plan §4b) on the tools it re-exposes.
 - Stays stateless; the per-request upstream connection can be pooled later if latency calls for it (measure first).
+- Session start: the phone gives `tools/list` 4 s. Each upstream's fan-out (resolve, upstream `initialize` and `tools/list`, perhaps a token refresh) gets about 2 s; a slow upstream's tools are left out of that session, not the whole list.
 
 ### Bifrost
 
 - One virtual key per principal, each with its own budget. New principals get a default budget from accounts' config.
-- A principal's own Anthropic key: registered in Bifrost as a provider key and attached to their virtual key.
-- A principal using a granted Anthropic key: their virtual key routes to the owner's provider key; budget and cost stay on the grantee's virtual key.
-- **Verify before building:** whether OSS virtual keys can be pinned to specific provider keys. If not, fall back to one Bifrost provider entry per credential, or decide per-person Anthropic keys aren't worth it yet.
+- A principal's own Anthropic key: registered in Bifrost as a provider key and pinned to their virtual key (`key_ids`, which the current config already uses).
+- A principal using a granted Anthropic key: their virtual key is pinned to the owner's provider key; budget and cost stay on the grantee's virtual key.
+- Re-pinned synchronously whenever an Anthropic key or grant changes (§2). A principal with nothing to resolve has their virtual key deactivated, not deleted.
+- **Verify before building (V1):** that Bifrost's admin API on the deployed version can create provider keys and virtual keys, set and update `key_ids`, and that API-made changes survive a restart with the config file mounted read-only.
 
 ## 5. Connector catalog
 
@@ -151,26 +162,29 @@ Initial entries:
 
 - **Connections screen** (setup/options screen, plan §5b): one row per catalog connector with status.
   - API-key connectors: paste field, write-only; shows "set" or "shared by <name>", never the value.
-  - OAuth connectors: Connect / Disconnect. Connect calls `/connect/{connector}/start` and opens the URL in a custom tab; the callback ends with a redirect to an app link that refreshes the screen.
+  - OAuth connectors: Connect / Disconnect. Connect calls `/connect/{connector}/start` and opens the URL in a custom tab; the callback ends with a redirect to `com.mahasamuha.assistant.connect:/done`, which refreshes the screen. A custom scheme separate from AppAuth's (`com.mahasamuha.assistant:` takes any path, so a redirect on it would land in AppAuth's receiver); App Links were not chosen, since they would need another public route for `assetlinks.json`.
   - Shared connectors show the act-as-owner warning on the grantee side too.
 - **Grant screen** on each of the person's own API-key credentials: add or remove grantees from the list of known principals. The warning is shown before a grant is confirmed and is part of the confirm dialog, not a footnote.
 - **Session:** unchanged. The tool list still comes from `tools/list`; a person without a credential for a connector just doesn't get its tools, and skills that need them drop out (plan §4b).
+- **Read-back templates:** Constellation's writes are the first remote action tools with confirmation templates, so the phone-side `_meta` preprocessor (plan §4b) is built with them.
 - Spoken errors: "You don't have access to the assistant's language model yet" for a missing virtual key; "Your <connector> connection needs to be reconnected" when a refresh fails (and the app shows the row as disconnected).
 
 ## 7. Security notes
 
-- `GET /connect/callback` is the only new unauthenticated route that does work. `state` is signed, bound to the principal and connector, single-use, and expires in ~10 minutes; PKCE verifier stored server-side with it.
+- `GET /connect/callback` is the only new unauthenticated route that does work. `state` is 32 random bytes, stored only as a hash, bound to the principal and connector, single-use, and expires in 10 minutes; the PKCE verifier is stored encrypted with it. Being a server-side lookup, it needs no signature.
 - Redirect after callback goes only to the app's own registered link. No open redirect parameter.
 - Credential write routes are rate-limited separately and logged (principal, connector, action), never with the value.
 - Grantee lists are visible only to the credential's owner. A grantee sees the owner's display name and nothing else about the credential.
 - Revoking a grant takes effect on the grantee's next request (resolution is per call).
 - Upstream MCP output is untrusted content: it counts as outside content for the confirmation policy (plan §2), same as search and weather.
+- The MCP service can now reach accounts. Its service token allows only resolve and needs-reconnect, always with a valid user token, so a compromised MCP container can get secrets only for principals whose tokens pass through it.
+- Body logs and the debug toggle are limited to `LOG_BODY_SUBJECTS` (§2), so a second person's prompts aren't kept by default.
 
 ## 8. Rollout
 
 Each step is usable on its own.
 
-0. **Spike: Bifrost's MCP gateway** (one afternoon, before step 3). Bifrost now documents per-user OAuth and per-user headers for upstream MCP servers, keyed by virtual key in the non-enterprise mode. If it works on our version, it could replace much of steps 3–5. Plan §4b rejected Bifrost's MCP integration because it would run the tool loop in the LLM gateway and tie tools to Bifrost. Using only its MCP gateway endpoint as an aggregator keeps the loop on the phone, but still ties connectors to Bifrost and puts untrusted upstream content in the same container as Bifrost's admin API. Default: build our own unless the spike shows a large saving; record the outcome in `docs/phase4-notes.md`.
+0. ~~Spike: Bifrost's MCP gateway.~~ Dropped 2026-10-31 (§2). Bifrost documents per-user OAuth and per-user headers for upstream MCP servers, which could have replaced much of steps 3–5, but using it as an aggregator ties connectors to Bifrost and puts untrusted upstream content in the same container as Bifrost's admin API.
 1. **Principals + per-principal virtual keys.** Accounts service, database, gateway lookup of virtual key by principal. Seed the existing user's principal with today's virtual key. No behavior change for the existing user.
 2. **API-key credentials.** Encryption, write-only routes, MCP service resolving keys from accounts. Migrate today's env keys into the existing user's credentials, then remove them from env.
 3. **Grants.** Grant routes, resolution order, wildcard grants, app connections and grant screens with the warning.
@@ -181,13 +195,13 @@ Exit criterion as for other phases: used daily for a week by both people without
 
 ## 9. Open questions
 
-- ORM for the accounts service (Prisma, as Asterism uses, vs Drizzle vs plain `pg`). Decide when starting step 1.
-- Bifrost: virtual key pinned to specific provider keys in OSS (§4), and whether the deployed version has the per-user MCP auth features (§8 step 0).
-- Whether per-principal Anthropic keys are worth it at all, versus everyone using a granted key with their own virtual-key budget.
-- App link vs custom scheme for the post-callback redirect.
+- Bifrost admin API behavior on the deployed version (V1, `docs/phase4-implementation.md`). Pinning by `key_ids` already works in the config file; the API calls and their persistence are unverified.
+- Whether the access token carries a display name (`name` or `preferred_username`; V2). Fallback: set it with the accounts CLI.
 - Whether the second person needs anything beyond the identity provider's existing sign-in (local accounts in Asterism exist but aren't needed if they're in the identity provider).
 
-## 10. Docs to update when this starts
+Resolved: ORM (Drizzle), per-principal Anthropic keys (kept), the Bifrost MCP spike (dropped), app link vs custom scheme (custom scheme, §6).
+
+## 10. Docs updated at kickoff (2026-11-30)
 
 - `docs/plan.md`: decisions table (rows from §2), §4 architecture, gateway route allowlist, §5 phase list renumbering, risks (stored secrets, public callback route).
 - `CLAUDE.md`: "one user", the gateway's "state is limited to…" line, the route allowlist, the env var list (`UPSTREAM_VIRTUAL_KEY` goes away), repo layout (`accounts/`), current phase.

@@ -1,10 +1,10 @@
 # Phase 4 implementation plan: principals, credentials, connectors
 
-Status: draft for review, 2026-10-31. Builds on phase 3.5 (`docs/phase3.5-plan.md`): MCP `buildServer(principal)` builds a per-principal `capability://index`; upstream connector capabilities (Constellation) come from the accounts catalog; the MCP server's stale-while-revalidate cache of upstream `tools/list` is keyed by principal + connector (definitions only, never tokens).
+Status: WP-K done 2026-11-30 (this file, `docs/phase4-plan.md`, `docs/phase4-api.md`, `docs/plan.md`, `CLAUDE.md`); WP-1 next. Drafted 2026-10-31. Builds on phase 3.5 (`docs/phase3.5-plan.md`): MCP `buildServer(principal)` builds a per-principal `capability://index`; upstream connector capabilities (Constellation) come from the accounts catalog; the MCP server's stale-while-revalidate cache of upstream `tools/list` is keyed by principal + connector (definitions only, never tokens).
 
 ## Context
 
-`docs/phase4-plan.md` (drafted 2026-10-31, uncommitted) designs multi-person support: per-person identity, write-only stored credentials, grants for API keys, OAuth connectors, starting with Constellation. Nothing is built. This plan splits it into work packages that Sonnet implementors can each pick up cold, in dependency order, and records where the design needs adjusting first.
+`docs/phase4-plan.md` (drafted 2026-10-31) designs multi-person support: per-person identity, write-only stored credentials, grants for API keys, OAuth connectors, starting with Constellation. Nothing is built. This plan splits it into work packages that Sonnet implementors can each pick up cold, in dependency order, and records where the design needs adjusting first. Every WP codes against `docs/phase4-api.md`; if a WP needs the contract changed, change that file first, in the same PR.
 
 Decisions taken in this planning round:
 - **Drizzle** for the accounts service (resolves §9 ORM question).
@@ -13,18 +13,18 @@ Decisions taken in this planning round:
 
 ## Review: changes to make to phase4-plan.md before building
 
-These come from reading the current gateway/MCP/app code against the plan. Fold them into `docs/phase4-plan.md` in the kickoff change (WP-K).
+These come from reading the current gateway/MCP/app code against the plan. All ten were folded into `docs/phase4-plan.md` and `docs/phase4-api.md` at kickoff (2026-11-30); kept here as the record of why.
 
 1. **Forward the JWT, drop `X-Samu-Principal`.** The MCP container reads untrusted content and will now be able to reach accounts. Make re-verification mandatory, not "recommended": the gateway forwards the phone's bearer to MCP and accounts; each verifies it (copy of `gateway/src/auth.ts`'s `TokenVerifier`). Principal = verified `sub`. No trusted-header path to strip or spoof. Plus a per-caller service token (`ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN`): the MCP token is allowed only the internal resolve endpoint; the gateway token only control-plane and VK lookup.
 2. **The gateway issues the callback redirect itself.** `forward()` (`gateway/src/proxy.ts`) passes only `content-type` from upstream, which is a non-negotiable. So `GET /connect/callback` is handled in the gateway: it calls accounts (JSON in, JSON out), then sends a 302 to a fixed app URI from its own config. No `location` from upstream, no redirect parameter.
-3. **Distinct app redirect scheme.** AppAuth's `appAuthRedirectScheme` placeholder (`app/build.gradle.kts:80`) registers `com.mahasamuha.assistant:` for any path, so a post-connect redirect on that scheme would land in AppAuth's receiver. Use `com.mahasamuha.assistant.connect:/done` (custom scheme; no App Links, which would need another public route for `assetlinks.json`). Resolves §9.
+3. **Distinct app redirect scheme.** AppAuth's `appAuthRedirectScheme` placeholder (`app/build.gradle.kts`, `manifestPlaceholders`) registers `com.mahasamuha.assistant:` for any path, so a post-connect redirect on that scheme would land in AppAuth's receiver. Use `com.mahasamuha.assistant.connect:/done` (custom scheme; no App Links, which would need another public route for `assetlinks.json`). Resolves §9.
 4. **Anthropic resolution happens at provisioning time, not per call.** Bifrost pins a VK to `key_ids` (already done in `deploy/bifrost/config.example.json`). Setting/deleting an own key or creating/revoking a grant must re-point the affected VKs' `key_ids` synchronously, so "revocation takes effect on the next request" still holds for the LLM.
 5. **Catalog lives in accounts only.** MCP stays catalog-free except a map of its built-in tools → connector id. Accounts' resolve response carries, for `oauth_mcp` connectors, the upstream URL, access token, tool allowlist, and per-tool `readOnlyHint` + confirmation template.
 6. **Route table gaps.** `GET /grants` also returns the known principals (id + display name) for the grantee picker; no separate `/principals` route. Callback and CIMD doc are the only public additions.
 7. **Session-start latency.** `RemoteTools` gives `tools/list` 4 s (`app/.../remote/RemoteTools.kt`). Upstream fan-out (resolve + upstream initialize + tools/list, maybe a token refresh) gets a per-upstream timeout (~2 s); a slow upstream's tools are left out of that session, not the whole list.
 8. **Phone-side read-back templates aren't built yet** (plan §4b, "build with the first one"). Constellation writes are the first; WP-8 builds the `_meta` preprocessor.
 9. **Display name.** Authentik's subject mode is hashed (`docs/authentik-setup.md`); whether the access token carries `name`/`preferred_username` is unverified (V2). Fallback: an accounts CLI command to set a principal's display name.
-10. `docs/plan.md` uncommitted §6 text says service keys "can stay shared in `deploy/.env`"; phase4-plan supersedes that (all keys become credentials). Reconcile in WP-K.
+10. `docs/plan.md` §6 text said service keys "can stay shared in `deploy/.env`"; phase4-plan supersedes that (all keys become credentials). Reconcile in WP-K.
 
 ## Target topology
 
@@ -40,25 +40,25 @@ Accounts is not on `tools`; MCP is not on `llm` or `db`.
 
 ## Verification tasks (before the dependent WP)
 
-- **V1 — Bifrost admin API on v2.3.1** (blocks WP-2). On the workstation dev stack (`compose.build.yaml`), confirm: create an Anthropic provider key via API; create a VK with chosen `value`, `provider_configs[].key_ids`, `allowed_models`, budget; update a VK's `key_ids`; read VK spend. Also whether API-made changes survive restart when `config.json` is mounted read-only (config store in `bifrost-data`), and whether config-file entries get re-applied over them. Record in `docs/phase4-notes.md`. If VK `value` can't be chosen, accounts stores the generated one.
+- **V1 — Bifrost admin API on the deployed version** (v2.3.1 in `deploy/compose.yaml` at kickoff; blocks WP-2). On the workstation dev stack (`compose.build.yaml`), confirm: create an Anthropic provider key via API; create a VK with chosen `value`, `provider_configs[].key_ids`, `allowed_models`, budget; update a VK's `key_ids`; read VK spend. Also whether API-made changes survive restart when `config.json` is mounted read-only (config store in `bifrost-data`), and whether config-file entries get re-applied over them. Record in `docs/phase4-notes.md`. If VK `value` can't be chosen, accounts stores the generated one.
 - **V2 — token claims** (blocks WP-2 display name). Decode an access token from the phone; note whether `name`/`preferred_username` is present. Record in phase4-notes.
 
 ## Work packages
 
-Each WP is one Sonnet task, one commit (conventional prefix), typecheck clean. Follow CLAUDE.md: no infra specifics in tracked files, placeholders in `*.example`, no tests unless asked, comment density like the surrounding code.
+Each WP is one Sonnet task, one branch and PR, conventional-prefix commits, typecheck, lint and tests clean. Follow CLAUDE.md: no infra specifics in tracked files, placeholders in `*.example`, unit tests for new and changed logic (no device needed; `docs/testing.md`), comment density like the surrounding code.
 
-### WP-K — Kickoff docs (me, not Sonnet)
-- Commit the pending docs diff, apply review items 1–10 to `docs/phase4-plan.md`.
+### WP-K — Kickoff docs (me, not Sonnet) — done 2026-11-30
+- Apply review items 1–10 to `docs/phase4-plan.md`.
 - `docs/plan.md`: decisions rows, §4 architecture, route allowlist, §5 renumbering (screen context → 5, gaps → 6), risks.
 - `CLAUDE.md`: current phase, "one user", gateway state line, route allowlist, env list, repo layout (`accounts/`).
 - New `docs/phase4-api.md`: the contract every WP codes against — public routes, internal accounts routes, JSON shapes, error codes, DB schema. Server and app WPs can then run in parallel.
 
 ### WP-1 — Accounts scaffold (after WP-K)
 - `accounts/`: pnpm, TS strict ESM, Node ≥24, same `package.json`/`tsconfig`/`Dockerfile`/`.dockerignore` shape as `gateway/`. Deps: `drizzle-orm`, `pg`, `jose`; dev: `drizzle-kit`, `@types/pg`.
-- `src/config.ts` modeled on `gateway/src/config.ts` (same `required`/`url`/`duration` helpers). Env: `DATABASE_URL`, `ACCOUNTS_MASTER_KEY` (base64 32 bytes), `ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN`, `ISSUER_URL`, `JWKS_URL`, `AUDIENCE`, `BIFROST_ADMIN_URL`, `DEFAULT_BUDGET_USD`, `DEFAULT_BUDGET_RESET`, `PORT`.
+- `src/config.ts` modeled on `gateway/src/config.ts` (same `required`/`url`/`duration` helpers). Env per `docs/phase4-api.md` §9.
 - `src/auth.ts`: copy of the gateway's `TokenVerifier` (header comment: keep in sync with gateway and mcp copies) + caller check by service token (constant-time compare).
-- `src/crypto.ts`: AES-256-GCM, random 96-bit nonce, AAD = `principalId|connectorId`, `key_version` column.
-- `src/db/schema.ts` (Drizzle): `principals`, `credentials` (kind, ciphertext, nonce, key_version, owner, connector, status), `grants` (owner credential, grantee principal or wildcard), `oauth_pending` (state hash, principal, connector, PKCE verifier encrypted, expires_at, used_at), `virtual_keys` (principal, Bifrost VK id, encrypted value, pinned key id). Migrations generated by drizzle-kit, committed, applied at startup.
+- `src/crypto.ts`: AES-256-GCM, random 96-bit nonce, AAD and key versions per `docs/phase4-api.md` §8.
+- `src/db/schema.ts` (Drizzle): the tables in `docs/phase4-api.md` §8 (API keys and OAuth connections in separate tables; grants reference API keys only). Migrations generated by drizzle-kit, committed, applied at startup.
 - `node:http` server like gateway `index.ts`: `HttpError` boundary, JSON logging, `/healthz`.
 - `deploy/compose.yaml`: `accounts` + `postgres` (pinned tag, volume `accounts-db`), networks per topology, same hardening (`read_only`, `cap_drop`, `no-new-privileges`). `deploy/accounts.env.example`, README rows + backup note.
 - `.github/workflows/images.yml`: add `accounts` to the matrix (`mahasamuha/samu-accounts`) with smoke env; healthz must not need the DB to be up (report db status separately or lazily connect).
@@ -67,7 +67,8 @@ Each WP is one Sonnet task, one commit (conventional prefix), typecheck clean. F
 - Accounts: principal upsert on every verified request (display name from V2 result). `src/bifrost.ts` admin client (shapes from V1). `src/catalog.ts` with the five entries from phase4-plan §5 (fields per `api_key` connector, e.g. Plex: `token`, `url`, `tls_name`, `music_section`).
 - Internal `GET /internal/virtual-key` (gateway token + user JWT): resolve the `anthropic` credential (own → grant → wildcard), ensure the VK exists and is pinned to that provider key with the default budget, return the VK value. None → 404 `no_model_access`.
 - Seed CLI (`pnpm run seed:owner -- --sub <sub>`): creates the owner principal, imports the current Anthropic key as their credential and provider key, adopts the existing VK and budget. Run inside the container; values from env once, never logged.
-- Gateway (`gateway/src/index.ts`, `config.ts`, `proxy.ts`): `/v1/responses` looks up VK via accounts with a 60 s in-memory cache keyed by sub; no VK → 403 `{error:{code:"no_model_access"}}`. Remove `UPSTREAM_VIRTUAL_KEY` (config, `gateway.env.example`, workflow smoke env). Add `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`.
+- Gateway (`gateway/src/index.ts`, `config.ts`, `proxy.ts`): `/v1/responses` looks up VK via accounts with a 60 s in-memory cache keyed by sub, dropped on an upstream 401/403; no VK → 403 with `reason: "no_model_access"` (`docs/phase4-api.md` §1, §6). Add `reason` to the existing errors. Remove `UPSTREAM_VIRTUAL_KEY` (config, `gateway.env.example`, workflow smoke env). Add `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`.
+- Gateway body log and debug toggle: only for subjects in `LOG_BODY_SUBJECTS` (comma-separated; unset logs no bodies). Before the second person signs in.
 
 ### WP-3 — API-key credentials (after WP-2)
 - Accounts: `PUT /credentials/{connector}` (validate fields against catalog; encrypt; for `anthropic` also create/replace the Bifrost provider key and re-pin the owner's VK), `DELETE /credentials/{connector}`, `GET /connectors` (status per principal: `own`, `shared` + owner name, `available`, `needs_reconnect`, `unavailable`). Write-only: no route returns a secret. Log principal/connector/action only.
