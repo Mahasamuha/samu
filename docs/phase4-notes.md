@@ -97,3 +97,28 @@ The gateway no longer reaches Bifrost directly. `bifrost-filter` (pinned unprivi
 - Accounts still reaches Bifrost's admin API directly over `llm`.
 - Streaming: not through Bifrost (the placeholder key never yields a stream). Checked the filter itself against a stub event stream: chunks arrived one second apart as sent, `content-type: text/event-stream` and the `Authorization` header passed through.
 - Bifrost stopped: the filter answers 502 `{}` within about 0.4 s. Bifrost started again: the next request succeeds without restarting the filter (the upstream name is resolved per request through Docker's DNS).
+
+## WP-4 and WP-5 on the workstation dev stack (2026-11-30)
+
+The dev stack (`compose.yaml` + `compose.build.yaml`, images built from the branch) was moved to the phase 4 layout by following `deploy/README.md`'s WP-2 and WP-3 migration sections: new `local/` env files and secrets, the Bifrost admin login added to the existing config, the owner seeded with the existing virtual key adopted (subject taken from the gateway's request log after one 403), and the Brave, Pirate Weather and Plex keys imported with `--only connectors`. That makes it a rehearsal of the prod migration; nothing in it needed changing. The Pixel 6a ran the WP-5 build against it, with real keys and a real identity provider.
+
+Owner (one principal):
+
+- Before the seed, a voice request got 403 `no_model_access` and the app spoke "You don't have access to the assistant's language model yet."
+- After the seed: model answers, `web_search` and Pirate Weather `get_weather` all ran with credentials resolved from accounts (`"source":"own"`).
+- The `profile` scope works: accounts filled the display name from userinfo on the first request after sign-in.
+- Connections screen: list, detail and share views load; a wildcard grant (Everyone) was created (201) and revoked (204) from the phone, and the `Grants` row appeared and went.
+
+Second principal (a second account at the identity provider, its row created ahead of time with SQL so it showed in the grantee picker; the first request then matched it by subject):
+
+- The owner granted Pirate Weather and Anthropic to that principal from the phone. On its first request accounts resolved both from the grants (`"source":"grant"`), created a virtual key for it pinned to the owner's provider key, and the model and `get_weather` calls succeeded. `tools/list` offered only the granted remote tool; Brave and Plex never resolved for it.
+- The display name was replaced by the identity provider's `name` on that first request.
+- Revoking the Anthropic grant (run through `GrantService.revoke` inside the accounts container, to spare a sign-out on the phone) deactivated that principal's virtual key in Bifrost before returning. Its next request, more than 60 s later, got 403 `no_model_access` and the spoken line; the Pirate Weather grant still resolved.
+
+Findings:
+
+- **Plex URL with a `.local` name times out from a container.** The dev `.env` still had the mDNS name; MCP's TCP connect timed out. With the LAN IP in the credential (and the plex.direct name as the certificate name), the MCP server's own `musicFind` found an artist and a genre from inside the container. Prod already uses an IP (README). Dev-only; no code change.
+- **`music_find` is not a model tool.** It runs inside the phone's `play_music`, which stops first when Symfonium isn't installed. A voice request can't reach Plex on a phone without Symfonium, so the voice path to Plex was not checked on the 6a.
+- **The panel kept a conversation across hide/show** (lock, back, home) and so across a sign-out and another person's sign-in, sending the earlier history to the model under the new token. Fixed by finishing the session on hide (04be8e0); checked on the 6a for lock and back: `onHide` is followed by `onDestroy` within a few ms and the next open has a new session id and an empty panel. A short resume window stays an open question (plan §6) with the conditions it must meet.
+
+Not covered: the swipe-home gesture and a timer's spoken report after the session fix; predictive back through the nested connections screens; a Bifrost failure during an Anthropic grant change (unit tests only); the Pixel 8.
