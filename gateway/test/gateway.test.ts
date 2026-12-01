@@ -209,9 +209,12 @@ describe("gateway", () => {
         ["PUT", "/credentials/brave/extra"],
         ["PUT", "/credentials/"],
         ["DELETE", "/credentials"],
-        ["GET", "/grants"],
-        ["POST", "/grants"],
-        ["DELETE", "/grants/6f1c2d3e-0b9e-4a71-8d11-123456789abc"],
+        ["PUT", "/grants"],
+        ["DELETE", "/grants"],
+        ["POST", "/grants/6f1c2d3e-0b9e-4a71-8d11-123456789abc"],
+        ["GET", "/grants/6f1c2d3e-0b9e-4a71-8d11-123456789abc"],
+        ["DELETE", "/grants/not-a-uuid"],
+        ["DELETE", "/grants/6f1c2d3e-0b9e-4a71-8d11-123456789abc/extra"],
         ["POST", "/connect/plex/start"],
         ["GET", "/connect/callback"],
         ["GET", "/internal/virtual-key"],
@@ -779,6 +782,125 @@ describe("gateway", () => {
         headers: { authorization: `Bearer ${token}` },
       });
       assert.equal(res.status, 503);
+    });
+
+    describe("grants", () => {
+      const GRANT_ID = "6f1c2d3e-0b9e-4a71-8d11-123456789abc";
+      const postGrant = (gw: RunningGateway, body: unknown) =>
+        fetch(`${gw.url}/grants`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          body: typeof body === "string" ? body : JSON.stringify(body),
+        });
+      const deleteGrant = (gw: RunningGateway) =>
+        fetch(`${gw.url}/grants/${GRANT_ID}`, {
+          method: "DELETE",
+          headers: { authorization: `Bearer ${token}` },
+        });
+
+      test("GET /grants is forwarded with both tokens", async () => {
+        const gw = await gateway();
+        withBody(gw, 200, '{"grants":[],"principals":[]}');
+        const res = await fetch(`${gw.url}/grants`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        assert.equal(res.status, 200);
+        assert.deepEqual(await res.json(), { grants: [], principals: [] });
+        const seen = gw.accounts.seen[0];
+        assert.equal(seen?.method, "GET");
+        assert.equal(seen?.url, "/grants");
+        assert.equal(seen?.headers.authorization, `Bearer ${token}`);
+        assert.equal(
+          seen?.headers["x-samu-service-token"],
+          "gateway-token-test",
+        );
+      });
+
+      test("POST /grants forwards the body and relays a 201", async () => {
+        const gw = await gateway();
+        const answer = '{"id":"g1","connector":"brave","grantee":"everyone"}';
+        withBody(gw, 201, answer);
+        const res = await postGrant(gw, {
+          connector: "brave",
+          grantee: "everyone",
+        });
+        assert.equal(res.status, 201);
+        assert.equal(await res.text(), answer);
+        const seen = gw.accounts.seen[0];
+        assert.equal(seen?.method, "POST");
+        assert.equal(seen?.url, "/grants");
+        assert.deepEqual(JSON.parse(seen?.body ?? ""), {
+          connector: "brave",
+          grantee: "everyone",
+        });
+      });
+
+      test("DELETE /grants/{grantId} is forwarded and a 204 has no body", async () => {
+        const gw = await gateway();
+        withBody(gw, 204, undefined, {});
+        const res = await deleteGrant(gw);
+        assert.equal(res.status, 204);
+        assert.equal(await res.text(), "");
+        assert.equal(gw.accounts.seen[0]?.url, `/grants/${GRANT_ID}`);
+      });
+
+      test("accounts' grant errors keep their status and reason", async () => {
+        const gw = await gateway();
+        withBody(
+          gw,
+          409,
+          '{"error":{"message":"Already granted","code":409,"reason":"grant_exists"}}',
+        );
+        const res = await postGrant(gw, { connector: "brave", grantee: "x" });
+        assert.equal(res.status, 409);
+        assert.equal(
+          ((await res.json()) as { error: { reason: string } }).error.reason,
+          "grant_exists",
+        );
+      });
+
+      test("a POST body that isn't a JSON object is a 400 and never reaches accounts", async () => {
+        const gw = await gateway();
+        for (const body of ["not json", "[1]"])
+          assert.equal((await postGrant(gw, body)).status, 400);
+        assert.equal(gw.accounts.seen.length, 0);
+      });
+
+      test("POST and DELETE share the write limiter; GET does not", async () => {
+        const gw = await gateway({
+          RATE_LIMIT_WRITE_BURST: "2",
+          RATE_LIMIT_WRITE_PER_MINUTE: "1",
+        });
+        withBody(gw, 204, undefined, {});
+        const grant = { connector: "brave", grantee: "everyone" };
+        assert.equal((await postGrant(gw, grant)).status, 204);
+        assert.equal((await deleteGrant(gw)).status, 204);
+        const limited = await postGrant(gw, grant);
+        assert.equal(limited.status, 429);
+        assert.ok(Number(limited.headers.get("retry-after")) > 0);
+        assert.equal((await deleteGrant(gw)).status, 429);
+        const reads = await fetch(`${gw.url}/grants`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        assert.equal(reads.status, 204, "reads are not write-limited");
+        assert.equal(gw.accounts.seen.length, 3, "limited writes stay home");
+      });
+
+      test("grant routes need a valid token", async () => {
+        const gw = await gateway();
+        for (const [method, route] of [
+          ["GET", "/grants"],
+          ["POST", "/grants"],
+          ["DELETE", `/grants/${GRANT_ID}`],
+        ] as const) {
+          const res = await fetch(gw.url + route, { method });
+          assert.equal(res.status, 401, `${method} ${route}`);
+        }
+        assert.equal(gw.accounts.seen.length, 0);
+      });
     });
 
     test("a PUT body that isn't a JSON object is a 400 and never reaches accounts", async () => {

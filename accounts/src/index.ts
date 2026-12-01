@@ -11,6 +11,7 @@ import { Cleanup } from "./cleanup.js";
 import { loadConfig } from "./config.js";
 import { CredentialService } from "./credentials.js";
 import { KeyRing } from "./crypto.js";
+import { GrantService } from "./grants.js";
 import { Accounts } from "./db/index.js";
 import { DrizzleStore } from "./db/store.js";
 import { ProviderKeySweep } from "./providerKeys.js";
@@ -61,6 +62,7 @@ const handler = createHandler({
   virtualKeys,
   internalVerifier: new InternalTokenVerifier(signingKeys),
   signingKeys,
+  grants: new GrantService({ store, virtualKeys }),
   credentials: new CredentialService({
     store,
     bifrost,

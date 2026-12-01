@@ -8,6 +8,7 @@ import {
   isNull,
   lt,
   lte,
+  ne,
   or,
   sql,
 } from "drizzle-orm";
@@ -19,6 +20,12 @@ import type {
   CredentialTx,
 } from "../credentials.js";
 import { KeyRing } from "../crypto.js";
+import type {
+  GrantRecord,
+  GrantStore,
+  GrantTx,
+  PrincipalSummary,
+} from "../grants.js";
 import type { Principal, PrincipalStore } from "../principals.js";
 import type { ProviderKeyStore } from "../providerKeys.js";
 import type { EncryptedTable, ReencryptStore } from "../reencrypt.js";
@@ -53,6 +60,7 @@ export class DrizzleStore
     ProfileStore,
     SeedStore,
     CredentialStore,
+    GrantStore,
     SigningKeyStore,
     CleanupStore,
     ReencryptStore,
@@ -110,6 +118,41 @@ export class DrizzleStore
   /** Every principal, oldest first. */
   async listPrincipals(): Promise<Principal[]> {
     return this.db.select().from(principals).orderBy(asc(principals.createdAt));
+  }
+
+  async listOtherPrincipals(excludeId: string): Promise<PrincipalSummary[]> {
+    return this.db
+      .select({ id: principals.id, displayName: principals.displayName })
+      .from(principals)
+      .where(ne(principals.id, excludeId))
+      .orderBy(asc(principals.createdAt), asc(principals.id));
+  }
+
+  async listGrants(ownerId: string): Promise<GrantRecord[]> {
+    const rows = await this.db
+      .select({
+        id: grants.id,
+        connectorId: apiKeyCredentials.connectorId,
+        granteeId: grants.granteeId,
+        granteeDisplayName: principals.displayName,
+        createdAt: grants.createdAt,
+      })
+      .from(grants)
+      .innerJoin(
+        apiKeyCredentials,
+        eq(grants.credentialId, apiKeyCredentials.id),
+      )
+      .leftJoin(principals, eq(principals.id, grants.granteeId))
+      .where(eq(apiKeyCredentials.ownerId, ownerId))
+      .orderBy(asc(grants.createdAt), asc(grants.id));
+    return rows.map((row) => ({
+      id: row.id,
+      connectorId: row.connectorId,
+      grantee: row.granteeId
+        ? { id: row.granteeId, displayName: row.granteeDisplayName }
+        : null,
+      createdAt: row.createdAt,
+    }));
   }
 
   async candidates(
@@ -330,7 +373,7 @@ export class DrizzleStore
 
   async withPrincipalLock<T>(
     principalId: string,
-    fn: (tx: SeedTx) => Promise<T>,
+    fn: (tx: SeedTx & GrantTx) => Promise<T>,
   ): Promise<T> {
     return this.db.transaction(async (trx) => {
       // hashtextextended maps the id to the bigint key the advisory lock needs; held until the transaction ends.
@@ -342,7 +385,7 @@ export class DrizzleStore
   }
 }
 
-class DrizzleTx implements SeedTx, CredentialTx {
+class DrizzleTx implements SeedTx, CredentialTx, GrantTx {
   constructor(
     private readonly trx: Tx,
     private readonly keys: KeyRing,
@@ -525,6 +568,72 @@ class DrizzleTx implements SeedTx, CredentialTx {
           eq(apiKeyCredentials.connectorId, connectorId),
         ),
       );
+  }
+
+  async getPrincipal(
+    principalId: string,
+  ): Promise<PrincipalSummary | undefined> {
+    const [row] = await this.trx
+      .select({ id: principals.id, displayName: principals.displayName })
+      .from(principals)
+      .where(eq(principals.id, principalId));
+    return row;
+  }
+
+  async grantExists(
+    credentialId: string,
+    granteeId: string | null,
+  ): Promise<boolean> {
+    const rows = await this.trx
+      .select({ id: grants.id })
+      .from(grants)
+      .where(
+        and(
+          eq(grants.credentialId, credentialId),
+          granteeId === null
+            ? isNull(grants.granteeId)
+            : eq(grants.granteeId, granteeId),
+        ),
+      );
+    return rows.length > 0;
+  }
+
+  async insertGrant(
+    credentialId: string,
+    granteeId: string | null,
+  ): Promise<{ id: string; createdAt: Date }> {
+    const [row] = await this.trx
+      .insert(grants)
+      .values({ credentialId, granteeId })
+      .returning({ id: grants.id, createdAt: grants.createdAt });
+    return row as { id: string; createdAt: Date };
+  }
+
+  async getOwnedGrant(
+    ownerId: string,
+    grantId: string,
+  ): Promise<
+    { id: string; credentialId: string; connectorId: string } | undefined
+  > {
+    const [row] = await this.trx
+      .select({
+        id: grants.id,
+        credentialId: grants.credentialId,
+        connectorId: apiKeyCredentials.connectorId,
+      })
+      .from(grants)
+      .innerJoin(
+        apiKeyCredentials,
+        eq(grants.credentialId, apiKeyCredentials.id),
+      )
+      .where(
+        and(eq(grants.id, grantId), eq(apiKeyCredentials.ownerId, ownerId)),
+      );
+    return row;
+  }
+
+  async deleteGrant(grantId: string): Promise<void> {
+    await this.trx.delete(grants).where(eq(grants.id, grantId));
   }
 
   async affectedPrincipalIds(credentialId: string): Promise<string[]> {

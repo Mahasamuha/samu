@@ -17,6 +17,7 @@ const GATEWAY = "g".repeat(40);
 const MCP = "m".repeat(40);
 const VALID = "Bearer valid-user-token";
 const INTERNAL = "Bearer valid-internal-token";
+const GRANT_ID = "6f1c2d3e-0b9e-4a71-8d11-123456789abc";
 
 function principal(subject: string): Principal {
   return {
@@ -140,6 +141,25 @@ describe("server", () => {
       },
       profiles: { refreshIfStale: (p) => void refreshed.push(p.id) },
       virtualKeys: { lookup: (id) => lookup(id) },
+      grants: {
+        list: (id) => {
+          calls.push(`grants list ${id}`);
+          return Promise.resolve({ grants: [], principals: [] });
+        },
+        create: (id, body) => {
+          calls.push(`grants create ${id} ${JSON.stringify(body)}`);
+          return Promise.resolve({
+            id: GRANT_ID,
+            connector: "brave",
+            grantee: "everyone" as const,
+            createdAt: "2026-12-01T00:00:00.000Z",
+          });
+        },
+        revoke: (id, grantId) => {
+          calls.push(`grants revoke ${id} ${grantId}`);
+          return Promise.resolve();
+        },
+      },
     };
     local = await listen((req, res) => void createHandler(deps)(req, res));
   });
@@ -232,7 +252,10 @@ describe("server", () => {
   test("contract routes that aren't built yet, and unknown ones, are 404 in the envelope", async () => {
     for (const [path, method] of [
       ["/", "GET"],
-      ["/grants", "GET"],
+      ["/grants", "PUT"],
+      ["/grants", "DELETE"],
+      ["/grants/not-a-uuid", "DELETE"],
+      ["/grants/6f1c2d3e-0b9e-4a71-8d11-123456789abc", "GET"],
       ["/connectors", "POST"],
       ["/credentials/brave", "POST"],
       ["/credentials/Brave", "PUT"],
@@ -312,6 +335,52 @@ describe("server", () => {
     assert.equal(res.status, 204);
     assert.equal(await res.text(), "");
     assert.deepEqual(calls, ["remove id-of-sub-1 brave"]);
+  });
+
+  test("GET /grants lists for the verified principal", async () => {
+    calls.length = 0;
+    const res = await request("/grants");
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { grants: [], principals: [] });
+    assert.deepEqual(calls, ["grants list id-of-sub-1"]);
+  });
+
+  test("POST /grants passes the body and answers 201 with the grant", async () => {
+    calls.length = 0;
+    const res = await request("/grants", {
+      method: "POST",
+      body: '{"connector":"brave","grantee":"everyone"}',
+    });
+    assert.equal(res.status, 201);
+    assert.equal(((await res.json()) as { id: string }).id, GRANT_ID);
+    assert.deepEqual(calls, [
+      'grants create id-of-sub-1 {"connector":"brave","grantee":"everyone"}',
+    ]);
+  });
+
+  test("POST /grants with a body that isn't a JSON object is a 400 invalid_body", async () => {
+    calls.length = 0;
+    for (const body of ["not json", "[1]", ""]) {
+      const res = await request("/grants", { method: "POST", body });
+      assert.equal(res.status, 400);
+      assert.equal(await reasonOf(res), "invalid_body");
+    }
+    assert.deepEqual(calls, []);
+  });
+
+  test("DELETE /grants/{grantId} answers 204 with no body", async () => {
+    calls.length = 0;
+    const res = await request(`/grants/${GRANT_ID}`, { method: "DELETE" });
+    assert.equal(res.status, 204);
+    assert.equal(await res.text(), "");
+    assert.deepEqual(calls, [`grants revoke id-of-sub-1 ${GRANT_ID}`]);
+  });
+
+  test("the MCP token cannot use the grant routes", async () => {
+    calls.length = 0;
+    const res = await request("/grants", { token: MCP });
+    assert.equal(res.status, 404);
+    assert.deepEqual(calls, []);
   });
 
   test("POST /internal/token-exchange mints for the verified subject", async () => {
@@ -463,7 +532,7 @@ describe("findRoute", () => {
     const handle = () => Promise.resolve({});
     const routes: Route[] = [
       { key: "PUT /credentials/{connector}", auth: "user", handle },
-      { key: "DELETE /grants/{id}", auth: "user", handle },
+      { key: "DELETE /grants/{grantId}", auth: "user", handle },
     ];
     const uuid = "6f1c2d3e-0b9e-4a71-8d11-123456789abc";
     assert.deepEqual(
@@ -473,7 +542,7 @@ describe("findRoute", () => {
       },
     );
     assert.deepEqual(findRoute("DELETE", `/grants/${uuid}`, routes)?.params, {
-      id: uuid,
+      grantId: uuid,
     });
     for (const [method, path] of [
       ["PUT", "/credentials/Brave"],

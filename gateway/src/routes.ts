@@ -20,11 +20,15 @@ export const ROUTES: readonly GatewayRoute[] = [
   { key: "GET /connectors", target: "accounts" },
   { key: "PUT /credentials/{connector}", target: "accounts", write: true },
   { key: "DELETE /credentials/{connector}", target: "accounts", write: true },
+  { key: "GET /grants", target: "accounts" },
+  { key: "POST /grants", target: "accounts", write: true },
+  { key: "DELETE /grants/{grantId}", target: "accounts", write: true },
 ];
 
 /** Path parameters are validated before anything is forwarded (docs/phase4-api.md §1). */
 const PARAM_PATTERNS: Record<string, RegExp> = {
   connector: /^[a-z][a-z0-9_]{0,31}$/,
+  grantId: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
 };
 
 /** The route for a request, matched on the raw request target's path; undefined for anything unlisted. */

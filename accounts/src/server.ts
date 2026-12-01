@@ -17,6 +17,7 @@ import { BifrostError } from "./bifrost.js";
 import { CONNECTOR_ID_PATTERN } from "./catalog.js";
 import type { Config } from "./config.js";
 import type { CredentialService } from "./credentials.js";
+import { UUID_PATTERN, type GrantService } from "./grants.js";
 import type { Principal, PrincipalStore } from "./principals.js";
 import type { SigningKeyService } from "./signingKeys.js";
 import type { ProfileSubject } from "./userinfo.js";
@@ -41,6 +42,7 @@ export interface Deps {
     CredentialService,
     "listConnectors" | "put" | "remove" | "resolve"
   >;
+  grants: Pick<GrantService, "list" | "create" | "revoke">;
   signingKeys: Pick<SigningKeyService, "sign" | "publicKeys">;
 }
 
@@ -68,6 +70,11 @@ interface InternalContext extends BaseContext {
 
 /** Returned by a handler to answer 204 with no body. */
 export const NO_CONTENT = Symbol("no content");
+
+/** Returned by a handler to answer 201 with `body`. */
+export class Created {
+  constructor(readonly body: unknown) {}
+}
 
 interface RouteBase {
   /** `METHOD path` with `{name}` for one path segment; the same form as CALLER_ROUTES in auth.ts. */
@@ -146,6 +153,29 @@ export const ROUTES: readonly Route[] = [
     },
   },
   {
+    key: "GET /grants",
+    auth: "user",
+    handle: (context, deps) => deps.grants.list(context.principal.id),
+  },
+  {
+    key: "POST /grants",
+    auth: "user",
+    body: true,
+    handle: async (context, deps) =>
+      new Created(await deps.grants.create(context.principal.id, context.body)),
+  },
+  {
+    key: "DELETE /grants/{grantId}",
+    auth: "user",
+    handle: async (context, deps) => {
+      await deps.grants.revoke(
+        context.principal.id,
+        context.params.grantId as string,
+      );
+      return NO_CONTENT;
+    },
+  },
+  {
     key: "GET /internal/signing-keys",
     auth: "service",
     handle: async (_context, deps) => ({
@@ -188,13 +218,10 @@ function requestedConnectors(body: unknown): string[] | undefined {
   return connectors;
 }
 
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
 /** Path parameter validation (docs/phase4-api.md §1): a value that doesn't fit its pattern is a 404. */
 const PARAM_PATTERNS: Record<string, RegExp> = {
   connector: CONNECTOR_ID_PATTERN,
-  id: UUID_PATTERN,
+  grantId: UUID_PATTERN,
 };
 
 /** Finds the route for a raw request target path; undefined when none matches or a parameter is malformed. */
@@ -284,6 +311,9 @@ export function createHandler(
         status = 204;
         res.writeHead(status, { "cache-control": "no-store" });
         res.end();
+      } else if (result instanceof Created) {
+        status = 201;
+        sendJson(res, status, result.body);
       } else {
         status = 200;
         sendJson(res, status, result);

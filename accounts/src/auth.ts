@@ -15,7 +15,7 @@ export const CALLER_ROUTES: Record<Caller, readonly string[]> = {
     "DELETE /credentials/{connector}",
     "GET /grants",
     "POST /grants",
-    "DELETE /grants/{id}",
+    "DELETE /grants/{grantId}",
     "POST /connect/{connector}/start",
     "GET /internal/virtual-key",
     "POST /internal/token-exchange",
