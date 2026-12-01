@@ -1,19 +1,44 @@
-import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
+import type { InternalKey } from "@samu/server-kit";
+import type { CleanupStore } from "../cleanup.js";
+import type {
+  CredentialRow,
+  CredentialStore,
+  CredentialTx,
+} from "../credentials.js";
 import { KeyRing } from "../crypto.js";
 import type { Principal, PrincipalStore } from "../principals.js";
+import type { ProviderKeyStore } from "../providerKeys.js";
+import type { EncryptedTable, ReencryptStore } from "../reencrypt.js";
 import {
   resolveCredential,
   type GrantCandidate,
   type Resolution,
 } from "../resolution.js";
 import type { SeedStore, SeedTx } from "../seed.js";
+import type { SigningKeyStore } from "../signingKeys.js";
 import type { ProfileStore } from "../userinfo.js";
 import type { StoredVirtualKey } from "../virtualKeys.js";
 import type { Database } from "./index.js";
 import {
   apiKeyCredentials,
   grants,
+  oauthConnections,
+  oauthPending,
   principals,
+  signingKeys,
   virtualKeys,
 } from "./schema.js";
 
@@ -22,7 +47,17 @@ type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 const utcNow = sql`(now() AT TIME ZONE 'UTC')`;
 
 /** The Drizzle implementation of the stores the services are written against. Encrypts and decrypts at this edge. */
-export class DrizzleStore implements PrincipalStore, ProfileStore, SeedStore {
+export class DrizzleStore
+  implements
+    PrincipalStore,
+    ProfileStore,
+    SeedStore,
+    CredentialStore,
+    SigningKeyStore,
+    CleanupStore,
+    ReencryptStore,
+    ProviderKeyStore
+{
   constructor(
     private readonly db: Database,
     private readonly keys: KeyRing,
@@ -38,6 +73,14 @@ export class DrizzleStore implements PrincipalStore, ProfileStore, SeedStore {
       })
       .returning();
     return row as Principal;
+  }
+
+  async findBySubject(subject: string): Promise<Principal | undefined> {
+    const [row] = await this.db
+      .select()
+      .from(principals)
+      .where(eq(principals.subject, subject));
+    return row;
   }
 
   async recordProfileCheck(
@@ -69,6 +112,222 @@ export class DrizzleStore implements PrincipalStore, ProfileStore, SeedStore {
     return this.db.select().from(principals).orderBy(asc(principals.createdAt));
   }
 
+  async candidates(
+    principalId: string,
+    connectorIds?: readonly string[],
+  ): Promise<CredentialRow[]> {
+    const connectorFilter = connectorIds
+      ? inArray(apiKeyCredentials.connectorId, [...connectorIds])
+      : undefined;
+    const columns = {
+      connectorId: apiKeyCredentials.connectorId,
+      credentialId: apiKeyCredentials.id,
+      ownerId: apiKeyCredentials.ownerId,
+      ownerDisplayName: principals.displayName,
+      bifrostProviderKeyId: apiKeyCredentials.bifrostProviderKeyId,
+      updatedAt: apiKeyCredentials.updatedAt,
+    };
+    const own: CredentialRow[] = await this.db
+      .select(columns)
+      .from(apiKeyCredentials)
+      .innerJoin(principals, eq(principals.id, apiKeyCredentials.ownerId))
+      .where(and(eq(apiKeyCredentials.ownerId, principalId), connectorFilter));
+    const granted = await this.db
+      .select({
+        ...columns,
+        grantId: grants.id,
+        granteeId: grants.granteeId,
+        grantedAt: grants.createdAt,
+      })
+      .from(grants)
+      .innerJoin(
+        apiKeyCredentials,
+        eq(grants.credentialId, apiKeyCredentials.id),
+      )
+      .innerJoin(principals, eq(principals.id, apiKeyCredentials.ownerId))
+      .where(
+        and(
+          or(eq(grants.granteeId, principalId), isNull(grants.granteeId)),
+          connectorFilter,
+        ),
+      );
+    return [
+      ...own,
+      ...granted.map(({ grantId, granteeId, grantedAt, ...row }) => ({
+        ...row,
+        grant: { id: grantId, granteeId, createdAt: grantedAt },
+      })),
+    ];
+  }
+
+  async readFields(
+    credentials: ReadonlyArray<{
+      credentialId: string;
+      ownerId: string;
+      connectorId: string;
+    }>,
+  ): Promise<Map<string, Record<string, string>>> {
+    const fields = new Map<string, Record<string, string>>();
+    if (credentials.length === 0) return fields;
+    const rows = await this.db
+      .select()
+      .from(apiKeyCredentials)
+      .where(
+        inArray(
+          apiKeyCredentials.id,
+          credentials.map((c) => c.credentialId),
+        ),
+      );
+    for (const row of rows) {
+      const plaintext = this.keys.decrypt(
+        {
+          ciphertext: row.ciphertext,
+          nonce: row.nonce,
+          keyVersion: row.keyVersion,
+        },
+        {
+          table: "ApiKeyCredentials",
+          principalId: row.ownerId,
+          connectorId: row.connectorId,
+        },
+      );
+      fields.set(
+        row.id,
+        JSON.parse(plaintext.toString("utf8")) as Record<string, string>,
+      );
+    }
+    return fields;
+  }
+
+  async knownProviderKeyIds(): Promise<Set<string>> {
+    const rows = await this.db
+      .select({ id: apiKeyCredentials.bifrostProviderKeyId })
+      .from(apiKeyCredentials)
+      .where(isNotNull(apiKeyCredentials.bifrostProviderKeyId));
+    return new Set(rows.flatMap((row) => (row.id ? [row.id] : [])));
+  }
+
+  async principalsPinnedTo(providerKeyId: string): Promise<string[]> {
+    const rows = await this.db
+      .select({ id: virtualKeys.principalId })
+      .from(virtualKeys)
+      .where(eq(virtualKeys.pinnedProviderKeyId, providerKeyId));
+    return rows.map((row) => row.id);
+  }
+
+  async insertSigningKey(key: InternalKey): Promise<void> {
+    await this.db.insert(signingKeys).values({
+      kid: key.kid,
+      publicJwk: key.jwk as Record<string, string>,
+      notBefore: key.notBefore,
+      expiresAt: key.expiresAt,
+    });
+  }
+
+  async listSigningKeys(at: Date): Promise<InternalKey[]> {
+    const rows = await this.db
+      .select()
+      .from(signingKeys)
+      .where(
+        and(lte(signingKeys.notBefore, at), gt(signingKeys.expiresAt, at)),
+      );
+    return rows.map((row) => ({
+      kid: row.kid,
+      jwk: row.publicJwk,
+      notBefore: row.notBefore,
+      expiresAt: row.expiresAt,
+    }));
+  }
+
+  async deleteExpiredSigningKeys(now: Date): Promise<number> {
+    const rows = await this.db
+      .delete(signingKeys)
+      .where(lt(signingKeys.expiresAt, now))
+      .returning({ kid: signingKeys.kid });
+    return rows.length;
+  }
+
+  async deleteSpentOAuthPending(now: Date): Promise<number> {
+    const rows = await this.db
+      .delete(oauthPending)
+      .where(
+        or(lt(oauthPending.expiresAt, now), isNotNull(oauthPending.usedAt)),
+      )
+      .returning({ hash: oauthPending.stateHash });
+    return rows.length;
+  }
+
+  async reencryptBatch(table: EncryptedTable, limit: number): Promise<number> {
+    const current = this.keys.currentVersion;
+    return this.db.transaction(async (trx) => {
+      if (table === "ApiKeyCredentials") {
+        const rows = await trx
+          .select()
+          .from(apiKeyCredentials)
+          .where(lt(apiKeyCredentials.keyVersion, current))
+          .limit(limit)
+          .for("update");
+        for (const row of rows) {
+          const sealed = this.keys.reencrypt(row, {
+            table,
+            principalId: row.ownerId,
+            connectorId: row.connectorId,
+          });
+          await trx
+            .update(apiKeyCredentials)
+            .set(sealed)
+            .where(eq(apiKeyCredentials.id, row.id));
+        }
+        return rows.length;
+      }
+      if (table === "OAuthConnections") {
+        const rows = await trx
+          .select()
+          .from(oauthConnections)
+          .where(lt(oauthConnections.keyVersion, current))
+          .limit(limit)
+          .for("update");
+        for (const row of rows) {
+          const sealed = this.keys.reencrypt(row, {
+            table,
+            principalId: row.ownerId,
+            connectorId: row.connectorId,
+          });
+          await trx
+            .update(oauthConnections)
+            .set(sealed)
+            .where(eq(oauthConnections.id, row.id));
+        }
+        return rows.length;
+      }
+      const rows = await trx
+        .select()
+        .from(virtualKeys)
+        .where(lt(virtualKeys.keyVersion, current))
+        .limit(limit)
+        .for("update");
+      for (const row of rows) {
+        const sealed = this.keys.reencrypt(row, {
+          table,
+          principalId: row.principalId,
+        });
+        await trx
+          .update(virtualKeys)
+          .set(sealed)
+          .where(eq(virtualKeys.principalId, row.principalId));
+      }
+      return rows.length;
+    });
+  }
+
+  async deleteStalePendingFlows(): Promise<number> {
+    const rows = await this.db
+      .delete(oauthPending)
+      .where(lt(oauthPending.keyVersion, this.keys.currentVersion))
+      .returning({ hash: oauthPending.stateHash });
+    return rows.length;
+  }
+
   async withPrincipalLock<T>(
     principalId: string,
     fn: (tx: SeedTx) => Promise<T>,
@@ -83,7 +342,7 @@ export class DrizzleStore implements PrincipalStore, ProfileStore, SeedStore {
   }
 }
 
-class DrizzleTx implements SeedTx {
+class DrizzleTx implements SeedTx, CredentialTx {
   constructor(
     private readonly trx: Tx,
     private readonly keys: KeyRing,
@@ -213,6 +472,22 @@ class DrizzleTx implements SeedTx {
     fields: Record<string, string>,
     bifrostProviderKeyId: string | null,
   ): Promise<string> {
+    return (
+      await this.saveApiKeyCredential(
+        principalId,
+        connectorId,
+        fields,
+        bifrostProviderKeyId,
+      )
+    ).id;
+  }
+
+  async saveApiKeyCredential(
+    principalId: string,
+    connectorId: string,
+    fields: Record<string, string>,
+    bifrostProviderKeyId: string | null,
+  ): Promise<{ id: string; updatedAt: Date }> {
     const sealed = this.keys.encrypt(Buffer.from(JSON.stringify(fields)), {
       table: "ApiKeyCredentials",
       principalId,
@@ -231,7 +506,48 @@ class DrizzleTx implements SeedTx {
         target: [apiKeyCredentials.ownerId, apiKeyCredentials.connectorId],
         set: { ...values, updatedAt: utcNow },
       })
-      .returning({ id: apiKeyCredentials.id });
-    return (row as { id: string }).id;
+      .returning({
+        id: apiKeyCredentials.id,
+        updatedAt: apiKeyCredentials.updatedAt,
+      });
+    return row as { id: string; updatedAt: Date };
+  }
+
+  async deleteApiKeyCredential(
+    principalId: string,
+    connectorId: string,
+  ): Promise<void> {
+    await this.trx
+      .delete(apiKeyCredentials)
+      .where(
+        and(
+          eq(apiKeyCredentials.ownerId, principalId),
+          eq(apiKeyCredentials.connectorId, connectorId),
+        ),
+      );
+  }
+
+  async affectedPrincipalIds(credentialId: string): Promise<string[]> {
+    const [credential] = await this.trx
+      .select({ ownerId: apiKeyCredentials.ownerId })
+      .from(apiKeyCredentials)
+      .where(eq(apiKeyCredentials.id, credentialId));
+    if (!credential) return [];
+    const granted = await this.trx
+      .select({ granteeId: grants.granteeId })
+      .from(grants)
+      .where(eq(grants.credentialId, credentialId));
+    if (granted.some((grant) => grant.granteeId === null))
+      return (
+        await this.trx.select({ id: principals.id }).from(principals)
+      ).map((row) => row.id);
+    return [
+      ...new Set([
+        credential.ownerId,
+        ...granted.flatMap((grant) =>
+          grant.granteeId === null ? [] : [grant.granteeId],
+        ),
+      ]),
+    ];
   }
 }

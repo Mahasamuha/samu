@@ -67,3 +67,29 @@ export async function jwksServer(
   });
   return Object.assign(local, { hits: () => hits, keys: state.keys });
 }
+
+export interface InternalTokenOptions {
+  iss?: string;
+  aud?: string | string[];
+  sub?: string;
+  /** Seconds since the epoch; default is `iat` + 60. */
+  exp?: number;
+  /** Seconds since the epoch; default is now. */
+  iat?: number;
+}
+
+/** Signs an internal token as accounts would (docs/phase4-api.md §3.3); each option overrides a claim. Use an EdDSA `makeKey`. */
+export async function signInternalToken(
+  key: TestKey,
+  options: InternalTokenOptions = {},
+): Promise<string> {
+  const iat = options.iat ?? Math.floor(Date.now() / 1000);
+  return new SignJWT({})
+    .setProtectedHeader({ alg: key.alg, kid: key.kid })
+    .setIssuer(options.iss ?? "samu-accounts")
+    .setAudience(options.aud ?? "samu-internal")
+    .setSubject(options.sub ?? "user-1")
+    .setIssuedAt(iat)
+    .setExpirationTime(options.exp ?? iat + 60)
+    .sign(key.privateKey);
+}

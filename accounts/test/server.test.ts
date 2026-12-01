@@ -5,11 +5,18 @@ import { listen, type LocalServer } from "@samu/server-kit/testing";
 import { CALLER_ROUTES } from "../src/auth.js";
 import { BifrostError } from "../src/bifrost.js";
 import type { Principal } from "../src/principals.js";
-import { createHandler, findRoute, type Deps } from "../src/server.js";
+import {
+  createHandler,
+  findRoute,
+  ROUTES,
+  type Deps,
+  type Route,
+} from "../src/server.js";
 
 const GATEWAY = "g".repeat(40);
 const MCP = "m".repeat(40);
 const VALID = "Bearer valid-user-token";
+const INTERNAL = "Bearer valid-internal-token";
 
 function principal(subject: string): Principal {
   return {
@@ -28,13 +35,20 @@ describe("server", () => {
   let lookup: (principalId: string) => Promise<string>;
   const refreshed: string[] = [];
   const upserted: string[] = [];
+  const calls: string[] = [];
 
   const request = (
     path: string,
-    init: { method?: string; token?: string | null; auth?: string | null } = {},
+    init: {
+      method?: string;
+      token?: string | null;
+      auth?: string | null;
+      body?: string;
+    } = {},
   ) =>
     fetch(`${local.url}${path}`, {
       method: init.method ?? "GET",
+      body: init.body,
       headers: {
         ...(init.token === null
           ? {}
@@ -67,11 +81,62 @@ describe("server", () => {
           return Promise.resolve({ subject: "sub-1" });
         },
       },
+      internalVerifier: {
+        verify: (authorization) => {
+          if (authorization === "Bearer for-unknown-sub")
+            return Promise.resolve({ subject: "unknown-sub" });
+          if (authorization !== INTERNAL)
+            throw new HttpError(401, "Invalid token");
+          return Promise.resolve({ subject: "sub-1" });
+        },
+      },
       principals: {
         upsertBySubject: (subject) => {
           upserted.push(subject);
           return Promise.resolve(principal(subject));
         },
+        findBySubject: (subject) =>
+          Promise.resolve(
+            subject === "unknown-sub" ? undefined : principal(subject),
+          ),
+      },
+      credentials: {
+        listConnectors: (id) => {
+          calls.push(`list ${id}`);
+          return Promise.resolve([]);
+        },
+        put: (id, connector, body) => {
+          calls.push(`put ${id} ${connector} ${JSON.stringify(body)}`);
+          return Promise.resolve({
+            connector,
+            status: "own" as const,
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          });
+        },
+        remove: (id, connector) => {
+          calls.push(`remove ${id} ${connector}`);
+          return Promise.resolve();
+        },
+        resolve: (id, requested) => {
+          calls.push(`resolve ${id} ${JSON.stringify(requested)}`);
+          return Promise.resolve({ resolved: {} });
+        },
+      },
+      signingKeys: {
+        sign: (subject) =>
+          Promise.resolve({
+            token: `internal-for-${subject}`,
+            expiresAt: new Date("2026-12-01T00:01:00Z"),
+          }),
+        publicKeys: () =>
+          Promise.resolve([
+            {
+              kid: "k1",
+              jwk: { kty: "OKP", crv: "Ed25519", x: "abc" },
+              notBefore: new Date("2026-12-01T00:00:00Z"),
+              expiresAt: new Date("2026-12-10T00:00:00Z"),
+            },
+          ]),
       },
       profiles: { refreshIfStale: (p) => void refreshed.push(p.id) },
       virtualKeys: { lookup: (id) => lookup(id) },
@@ -167,9 +232,10 @@ describe("server", () => {
   test("contract routes that aren't built yet, and unknown ones, are 404 in the envelope", async () => {
     for (const [path, method] of [
       ["/", "GET"],
-      ["/connectors", "GET"],
-      ["/credentials/brave", "PUT"],
-      ["/internal/resolve", "POST"],
+      ["/grants", "GET"],
+      ["/connectors", "POST"],
+      ["/credentials/brave", "POST"],
+      ["/credentials/Brave", "PUT"],
       ["/internal/virtual-key", "POST"],
       ["/internal/virtual-key/", "GET"],
       ["/healthz", "POST"],
@@ -182,6 +248,182 @@ describe("server", () => {
         error: { message: "Not found", code: 404, reason: "not_found" },
       });
     }
+  });
+
+  test("GET /connectors lists for the verified principal", async () => {
+    calls.length = 0;
+    const res = await request("/connectors");
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { connectors: [] });
+    assert.deepEqual(calls, ["list id-of-sub-1"]);
+  });
+
+  test("PUT /credentials/{connector} passes the JSON body and returns the status only", async () => {
+    calls.length = 0;
+    const res = await request("/credentials/brave", {
+      method: "PUT",
+      body: JSON.stringify({ fields: { apiKey: "secret-value-123" } }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      connector: "brave",
+      status: "own",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    });
+    assert.deepEqual(calls, [
+      'put id-of-sub-1 brave {"fields":{"apiKey":"secret-value-123"}}',
+    ]);
+  });
+
+  test("PUT with a body that isn't a JSON object is a 400 invalid_body, and nothing is written", async () => {
+    calls.length = 0;
+    for (const body of ["not json", "[1]", ""]) {
+      const res = await request("/credentials/brave", {
+        method: "PUT",
+        body,
+      });
+      assert.equal(res.status, 400);
+      assert.equal(await reasonOf(res), "invalid_body");
+    }
+    assert.deepEqual(calls, []);
+  });
+
+  test("an oversized PUT body is a 413", async () => {
+    const res = await request("/credentials/brave", {
+      method: "PUT",
+      body: JSON.stringify({ fields: { apiKey: "x".repeat(70_000) } }),
+    });
+    assert.equal(res.status, 413);
+  });
+
+  test("the body is read only after the user token checks out", async () => {
+    calls.length = 0;
+    const res = await request("/credentials/brave", {
+      method: "PUT",
+      auth: "Bearer nope",
+      body: "not json",
+    });
+    assert.equal(res.status, 401);
+  });
+
+  test("DELETE /credentials/{connector} answers 204 with no body", async () => {
+    calls.length = 0;
+    const res = await request("/credentials/brave", { method: "DELETE" });
+    assert.equal(res.status, 204);
+    assert.equal(await res.text(), "");
+    assert.deepEqual(calls, ["remove id-of-sub-1 brave"]);
+  });
+
+  test("POST /internal/token-exchange mints for the verified subject", async () => {
+    const res = await request("/internal/token-exchange", { method: "POST" });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      token: "internal-for-sub-1",
+      expiresAt: "2026-12-01T00:01:00.000Z",
+    });
+  });
+
+  test("token exchange needs the user's token, not an internal one", async () => {
+    const res = await request("/internal/token-exchange", {
+      method: "POST",
+      auth: INTERNAL,
+    });
+    assert.equal(res.status, 401);
+  });
+
+  test("GET /internal/signing-keys is the MCP caller's and needs no user or internal token", async () => {
+    const res = await request("/internal/signing-keys", {
+      token: MCP,
+      auth: null,
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      keys: [
+        {
+          kty: "OKP",
+          crv: "Ed25519",
+          x: "abc",
+          kid: "k1",
+          notBefore: "2026-12-01T00:00:00.000Z",
+          expiresAt: "2026-12-10T00:00:00.000Z",
+        },
+      ],
+    });
+    const gateway = await request("/internal/signing-keys", { auth: null });
+    assert.equal(gateway.status, 404);
+  });
+
+  test("POST /internal/resolve takes the MCP token and an internal token, and looks the principal up", async () => {
+    calls.length = 0;
+    upserted.length = 0;
+    const res = await request("/internal/resolve", {
+      method: "POST",
+      token: MCP,
+      auth: INTERNAL,
+      body: JSON.stringify({ connectors: ["brave"] }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { resolved: {} });
+    assert.deepEqual(calls, ['resolve id-of-sub-1 ["brave"]']);
+    assert.deepEqual(
+      upserted,
+      [],
+      "an internal-token route never creates a principal",
+    );
+    await request("/internal/resolve", {
+      method: "POST",
+      token: MCP,
+      auth: INTERNAL,
+      body: "{}",
+    });
+    assert.equal(calls.at(-1), "resolve id-of-sub-1 undefined");
+  });
+
+  test("resolve rejects a user token, a missing token, and the gateway's service token", async () => {
+    for (const init of [
+      { token: MCP, auth: VALID },
+      { token: MCP, auth: null },
+      { token: GATEWAY, auth: INTERNAL },
+    ]) {
+      const res = await request("/internal/resolve", {
+        method: "POST",
+        body: "{}",
+        ...init,
+      });
+      assert.ok([401, 404].includes(res.status), `status ${res.status}`);
+    }
+  });
+
+  test("resolve with a malformed connectors list is a 400", async () => {
+    for (const body of ['{"connectors":"brave"}', '{"connectors":[1]}']) {
+      const res = await request("/internal/resolve", {
+        method: "POST",
+        token: MCP,
+        auth: INTERNAL,
+        body,
+      });
+      assert.equal(res.status, 400);
+    }
+  });
+
+  test("an internal token for a subject with no principal is a 401", async () => {
+    const res = await request("/internal/resolve", {
+      method: "POST",
+      token: MCP,
+      auth: "Bearer for-unknown-sub",
+      body: "{}",
+    });
+    assert.equal(res.status, 401);
+  });
+
+  test("needs-reconnect is implemented for MCP and answers 404 no_credential for API-key state", async () => {
+    const res = await request("/internal/connections/brave/needs-reconnect", {
+      method: "POST",
+      token: MCP,
+      auth: INTERNAL,
+    });
+    assert.equal(res.status, 404);
+    assert.equal(await reasonOf(res), "no_credential");
   });
 
   test("a Bifrost failure is a 502 bifrost_unavailable that doesn't echo the cause", async () => {
@@ -219,9 +461,9 @@ describe("findRoute", () => {
 
   test("path parameters must fit their pattern, else there is no match", () => {
     const handle = () => Promise.resolve({});
-    const routes = [
-      { key: "PUT /credentials/{connector}", handle },
-      { key: "DELETE /grants/{id}", handle },
+    const routes: Route[] = [
+      { key: "PUT /credentials/{connector}", auth: "user", handle },
+      { key: "DELETE /grants/{id}", auth: "user", handle },
     ];
     const uuid = "6f1c2d3e-0b9e-4a71-8d11-123456789abc";
     assert.deepEqual(
@@ -249,9 +491,13 @@ describe("findRoute", () => {
       );
   });
 
-  test("every implemented route is in some caller's permission list", () => {
-    const permitted = new Set(Object.values(CALLER_ROUTES).flat());
-    const route = findRoute("GET", "/internal/virtual-key")?.route;
-    assert.ok(route && permitted.has(route.key));
+  test("every implemented route is permitted to the caller its authentication belongs to", () => {
+    for (const route of ROUTES) {
+      // User-token routes are the gateway's; internal-token and service-only routes are MCP's.
+      const caller = route.auth === "user" ? "gateway" : "mcp";
+      const other = caller === "gateway" ? "mcp" : "gateway";
+      assert.ok(CALLER_ROUTES[caller].includes(route.key), route.key);
+      assert.ok(!CALLER_ROUTES[other].includes(route.key), route.key);
+    }
   });
 });

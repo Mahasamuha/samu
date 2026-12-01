@@ -27,6 +27,9 @@ export interface Config {
   rateLimit: {
     perMinute: number;
     burst: number;
+    /** The second, stricter limiter for credential writes (docs/phase4-api.md §2). */
+    writePerMinute: number;
+    writeBurst: number;
   };
   /** How long request/response bodies are kept on disk. 0 disables body logging (except in debug mode). */
   logBodyRetentionMs: number;
@@ -51,6 +54,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     rateLimit: {
       perMinute: integer(env, "RATE_LIMIT_PER_MINUTE", 20),
       burst: integer(env, "RATE_LIMIT_BURST", 5),
+      writePerMinute: integer(env, "RATE_LIMIT_WRITE_PER_MINUTE", 5),
+      writeBurst: integer(env, "RATE_LIMIT_WRITE_BURST", 3),
     },
     logBodyRetentionMs: duration(env, "LOG_BODY_RETENTION", "24h"),
     logBodySubjects: (env.LOG_BODY_SUBJECTS ?? "")

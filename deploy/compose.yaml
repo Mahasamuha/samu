@@ -48,20 +48,16 @@ services:
 
   # Remote tools (plan §4b step 4). Like Bifrost: no ports, reachable only from the gateway; needs
   # outbound access for the search API. It reads untrusted web content, so it gets its own network
-  # (it can't reach Bifrost's admin API) and a locked-down container.
+  # (it can't reach Bifrost's admin API) and a locked-down container. It holds no provider keys: it
+  # verifies the internal token the gateway sends and asks accounts for the caller's keys on each request.
   mcp:
     <<: *hardened
     image: mahasamuha/samu-mcp:${IMAGE_TAG:-latest}
     restart: unless-stopped
+    # mcp.env holds ACCOUNTS_MCP_TOKEN, the same value as in accounts.env.
+    env_file: local/mcp.env
     environment:
-      BRAVE_API_KEY: ${BRAVE_API_KEY:?set BRAVE_API_KEY in deploy/.env}
-      # Optional: with it, the server's get_weather (Pirate Weather) overrides the phone's Open-Meteo one.
-      PIRATE_WEATHER_API_KEY: ${PIRATE_WEATHER_API_KEY:-}
-      # Optional: with PLEX_URL and PLEX_TOKEN, the server offers music_find (the phone's play_music lookup).
-      PLEX_URL: ${PLEX_URL:-}
-      PLEX_TOKEN: ${PLEX_TOKEN:-}
-      PLEX_TLS_NAME: ${PLEX_TLS_NAME:-}
-      PLEX_MUSIC_SECTION: ${PLEX_MUSIC_SECTION:-}
+      ACCOUNTS_URL: http://accounts:8080
       PORT: "8080"
     networks:
       - tools

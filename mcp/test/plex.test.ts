@@ -3,8 +3,8 @@ import { EventEmitter } from "node:events";
 import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import { afterEach, test } from "node:test";
-import { musicFind, PlexError } from "../src/plex.js";
-import { FAKE_KEY, testConfig } from "./helpers.js";
+import { musicFind, PlexError, type PlexFields } from "../src/plex.js";
+import { FAKE_KEY } from "./helpers.js";
 
 // plex.ts uses node:https directly (for the TLS name check), so the tests replace https.request with a fake
 // Plex server keyed by path. syncBuiltinESMExports makes the ESM named import see the replacement.
@@ -67,10 +67,10 @@ function fakePlex(route: (path: string) => Reply): Seen[] {
   return seen;
 }
 
-const config = testConfig({
-  plexUrl: "https://127.0.0.1:32400",
-  plexToken: FAKE_KEY,
-});
+const config: PlexFields = {
+  url: "https://127.0.0.1:32400",
+  token: FAKE_KEY,
+};
 const sections = {
   MediaContainer: {
     Directory: [
@@ -286,7 +286,7 @@ test("the section name is matched without regard to case", async () => {
     path === "/library/sections" ? { body: sections } : { body: hubs() },
   );
   const result = await musicFind(
-    testConfig({ ...config, plexMusicSection: "music" }),
+    { ...config, musicSection: "music" },
     { kind: "album", name: "x" },
   );
   assert.equal(result.status, "not_found");
@@ -318,7 +318,7 @@ test("HTTP errors, unreadable data and connection failures are PlexErrors withou
 test("with a TLS name, certificate identity is checked against it, not the URL host", async () => {
   const seen = fakePlex(() => ({ body: sections }));
   await musicFind(
-    testConfig({ ...config, plexTlsName: "name.example.invalid" }),
+    { ...config, tlsName: "name.example.invalid" },
     { kind: "playlist", name: "x" },
   ).catch(() => undefined);
   assert.equal(typeof seen[0]!.options.checkServerIdentity, "function");

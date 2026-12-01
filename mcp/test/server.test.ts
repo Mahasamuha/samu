@@ -3,11 +3,23 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { HttpError } from "@samu/server-kit";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CapabilityCatalog } from "../src/capabilities.js";
 import type { Config } from "../src/config.js";
-import { createHandlers } from "../src/server.js";
-import { silenceLogs, stubFetch, testConfig } from "./helpers.js";
+import {
+  connectorsFor,
+  createHandlers,
+  type Principal,
+} from "../src/server.js";
+import {
+  ALL_KEYS,
+  fakeCredentials,
+  silenceLogs,
+  stubFetch,
+  testConfig,
+  type FakeCredentials,
+} from "./helpers.js";
 
 const catalog: CapabilityCatalog = {
   capabilities: [
@@ -48,8 +60,19 @@ const catalog: CapabilityCatalog = {
 
 beforeEach(() => silenceLogs());
 
-async function connect(config: Config): Promise<Client> {
-  const server = createHandlers(config, catalog).buildServer();
+const principal: Principal = {
+  subject: "user-1",
+  authorization: "Bearer internal",
+};
+
+async function connect(
+  credentials: FakeCredentials = ALL_KEYS,
+  config: Config = testConfig(),
+): Promise<Client> {
+  const server = await createHandlers(config, catalog, {
+    verifier: { verify: () => Promise.resolve({ subject: "user-1" }) },
+    credentials: fakeCredentials(credentials),
+  }).buildServer(principal);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
   const client = new Client({ name: "test-client", version: "0" });
@@ -57,8 +80,10 @@ async function connect(config: Config): Promise<Client> {
   return client;
 }
 
-const toolNames = async (config: Config) =>
-  (await (await connect(config)).listTools()).tools.map((t) => t.name).sort();
+const toolNames = async (credentials: FakeCredentials) =>
+  (await (await connect(credentials)).listTools()).tools
+    .map((t) => t.name)
+    .sort();
 /** The parts of the capability index these tests read. */
 interface IndexShape {
   version: number;
@@ -72,51 +97,36 @@ const textOf = (r: { contents: object[] }) =>
 const firstText = (r: Awaited<ReturnType<Client["callTool"]>>) =>
   (r.content as { text: string }[])[0]!.text;
 
-test("only web_search is offered with no optional config", async () => {
+test("tools are registered only for connectors the caller has a credential for", async () => {
+  assert.deepEqual(await toolNames({}), []);
+  assert.deepEqual(await toolNames({ brave: ALL_KEYS.brave! }), ["web_search"]);
   assert.deepEqual(
-    await toolNames(testConfig({ pirateWeatherApiKey: undefined })),
-    ["web_search"],
+    await toolNames({ pirate_weather: ALL_KEYS.pirate_weather! }),
+    ["get_weather"],
   );
-});
-
-test("get_weather needs the Pirate Weather key", async () => {
-  assert.deepEqual(await toolNames(testConfig()), [
+  assert.deepEqual(await toolNames(ALL_KEYS), [
     "get_weather",
+    "music_find",
     "web_search",
   ]);
 });
 
 test("music_find needs both the Plex URL and token", async () => {
-  const base = { pirateWeatherApiKey: undefined };
   assert.ok(
     !(
-      await toolNames(
-        testConfig({ ...base, plexUrl: "https://127.0.0.1:32400" }),
-      )
+      await toolNames({ plex: { fields: { url: "https://127.0.0.1:32400" } } })
     ).includes("music_find"),
   );
   assert.ok(
-    !(await toolNames(testConfig({ ...base, plexToken: "t" }))).includes(
+    !(await toolNames({ plex: { fields: { token: "t" } } })).includes(
       "music_find",
     ),
   );
-  assert.ok(
-    (
-      await toolNames(
-        testConfig({
-          ...base,
-          plexUrl: "https://127.0.0.1:32400",
-          plexToken: "t",
-        }),
-      )
-    ).includes("music_find"),
-  );
+  assert.ok((await toolNames({ plex: ALL_KEYS.plex! })).includes("music_find"));
 });
 
 test("tool annotations: remote reads are read-only, music is not open-world", async () => {
-  const client = await connect(
-    testConfig({ plexUrl: "https://127.0.0.1:32400", plexToken: "t" }),
-  );
+  const client = await connect();
   const byName = new Map(
     (await client.listTools()).tools.map((t) => [t.name, t.annotations]),
   );
@@ -143,7 +153,7 @@ test("web_search runs through the tool and returns JSON results", async () => {
     },
   }));
   const result = await (
-    await connect(testConfig())
+    await connect()
   ).callTool({ name: "web_search", arguments: { query: "hi" } });
   assert.deepEqual(JSON.parse(firstText(result)), {
     results: [{ title: "A", url: "https://a.example.invalid", text: "hello" }],
@@ -153,14 +163,17 @@ test("web_search runs through the tool and returns JSON results", async () => {
 test("a failing upstream is an isError tool result", async () => {
   stubFetch(() => new Response("", { status: 500 }));
   const result = await (
-    await connect(testConfig())
+    await connect()
   ).callTool({ name: "web_search", arguments: { query: "hi" } });
   assert.equal(result.isError, true);
   assert.match(firstText(result), /Search service returned 500/);
 });
 
 test("capability://index lists only capabilities whose tools this config registered", async () => {
-  const client = await connect(testConfig());
+  const client = await connect({
+    brave: ALL_KEYS.brave!,
+    pirate_weather: ALL_KEYS.pirate_weather!,
+  });
   const resources = (await client.listResources()).resources;
   assert.ok(resources.some((r) => r.uri === "capability://index"));
   const read = await client.readResource({ uri: "capability://index" });
@@ -183,7 +196,7 @@ test("capability://index lists only capabilities whose tools this config registe
 });
 
 test("without the weather key the weather capability and its skill leave the index", async () => {
-  const client = await connect(testConfig({ pirateWeatherApiKey: undefined }));
+  const client = await connect({ brave: ALL_KEYS.brave! });
   const index = JSON.parse(
     textOf(await client.readResource({ uri: "capability://index" })),
   ) as IndexShape;
@@ -196,24 +209,42 @@ test("without the weather key the weather capability and its skill leave the ind
 
 // HTTP
 
+const INTERNAL_AUTH = "Bearer internal-token";
+const credentials = fakeCredentials({
+  brave: ALL_KEYS.brave!,
+  pirate_weather: ALL_KEYS.pirate_weather!,
+});
 let http: Server;
 let base = "";
 const maxBodyBytes = 2048;
 
 before(async () => {
-  const { handle } = createHandlers(testConfig({ maxBodyBytes }), catalog);
+  const { handle } = createHandlers(testConfig({ maxBodyBytes }), catalog, {
+    verifier: {
+      verify: (authorization) => {
+        if (authorization !== INTERNAL_AUTH)
+          throw new HttpError(401, "Invalid token");
+        return Promise.resolve({ subject: "user-1" });
+      },
+    },
+    credentials,
+  });
   http = createServer((req, res) => void handle(req, res));
   await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
 });
 after(() => new Promise<void>((resolve) => http.close(() => resolve())));
 
-const rpc = (body: string) =>
-  fetch(`${base}/mcp`, {
+// The real fetch, so a test that stubs the global one for the tool's upstream call can still reach this server.
+const realFetch = globalThis.fetch;
+const rpc = (body: string, headers: Record<string, string> = {}) =>
+  realFetch(`${base}/mcp`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
+      authorization: INTERNAL_AUTH,
+      ...headers,
     },
     body,
   });
@@ -295,4 +326,160 @@ test("a body over the size limit is rejected", async () => {
       reason: "payload_too_large",
     },
   });
+});
+
+test("a missing, malformed or rejected internal token is a 401 and nothing is resolved", async () => {
+  credentials.requests.length = 0;
+  for (const authorization of [undefined, "Bearer wrong", "Basic abc"]) {
+    const res = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(authorization ? { authorization } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    assert.equal(res.status, 401);
+    assert.equal(
+      ((await res.json()) as { error: { reason: string } }).error.reason,
+      "unauthorized",
+    );
+  }
+  assert.deepEqual(credentials.requests, []);
+});
+
+test("the caller's token is checked before the body is read", async () => {
+  const res = await fetch(`${base}/mcp`, { method: "POST", body: "{nope" });
+  assert.equal(res.status, 401);
+});
+
+test("tools/list and resources/read resolve every connector, passing the caller's token on", async () => {
+  credentials.requests.length = 0;
+  await rpc(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
+  await rpc(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "resources/read",
+      params: { uri: "capability://index" },
+    }),
+  );
+  assert.deepEqual(credentials.requests, [
+    { authorization: INTERNAL_AUTH, connectors: undefined },
+    { authorization: INTERNAL_AUTH, connectors: undefined },
+  ]);
+});
+
+test("a tools/call resolves only the called tool's connector and runs with that key", async () => {
+  const calls = stubFetch(() => ({ grounding: { generic: [] } }));
+  credentials.requests.length = 0;
+  const res = await rpc(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "web_search", arguments: { query: "hi" } },
+    }),
+  );
+  assert.equal(res.status, 200);
+  assert.deepEqual(credentials.requests, [
+    { authorization: INTERNAL_AUTH, connectors: ["brave"] },
+  ]);
+  assert.equal(
+    calls[0]?.headers["x-subscription-token"],
+    ALL_KEYS.brave?.fields.apiKey,
+  );
+});
+
+test("a tools/call for a tool the caller has no credential for is a tool error, not a result", async () => {
+  credentials.requests.length = 0;
+  const res = await rpc(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "music_find", arguments: { kind: "album", name: "x" } },
+    }),
+  );
+  const json = (await res.json()) as {
+    result?: { isError?: boolean };
+    error?: unknown;
+  };
+  assert.ok(json.result?.isError === true || json.error !== undefined);
+  assert.deepEqual(credentials.requests, [
+    { authorization: INTERNAL_AUTH, connectors: ["plex"] },
+  ]);
+});
+
+test("an unknown tool resolves nothing at all", async () => {
+  credentials.requests.length = 0;
+  await rpc(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "nope", arguments: {} },
+    }),
+  );
+  assert.deepEqual(credentials.requests, []);
+});
+
+test("accounts failing is a 503 accounts_unavailable, not an empty tool list", async () => {
+  const { handle } = createHandlers(testConfig(), catalog, {
+    verifier: { verify: () => Promise.resolve({ subject: "user-1" }) },
+    credentials: {
+      resolve: () =>
+        Promise.reject(new HttpError(503, "down", {}, "accounts_unavailable")),
+    },
+  });
+  const server = createServer((req, res) => void handle(req, res));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const res = await fetch(
+      `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`,
+      {
+        method: "POST",
+        headers: { authorization: INTERNAL_AUTH },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      },
+    );
+    assert.equal(res.status, 503);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("connectorsFor picks the connector of a tools/call and nothing for an unknown tool", () => {
+  assert.equal(connectorsFor({ method: "tools/list" }), undefined);
+  assert.equal(connectorsFor([{ method: "tools/call" }]), undefined);
+  assert.deepEqual(
+    connectorsFor({ method: "tools/call", params: { name: "get_weather" } }),
+    ["pirate_weather"],
+  );
+  assert.deepEqual(
+    connectorsFor({ method: "tools/call", params: { name: "toString" } }),
+    [],
+  );
+});
+
+test("a caller with no credentials gets an empty tool list and an empty index, not an error", async () => {
+  const client = await connect({});
+  assert.deepEqual((await client.listTools()).tools, []);
+  const index = JSON.parse(
+    textOf(await client.readResource({ uri: "capability://index" })),
+  ) as IndexShape;
+  assert.deepEqual(index.capabilities, []);
+  assert.deepEqual(index.tools, []);
+  assert.deepEqual(index.skills, []);
+});
+
+test("a second caller without a key does not see tools another caller's key unlocks", async () => {
+  const owner = await connect({ brave: ALL_KEYS.brave! });
+  const other = await connect({});
+  assert.deepEqual(
+    (await owner.listTools()).tools.map((t) => t.name),
+    ["web_search"],
+  );
+  assert.deepEqual((await other.listTools()).tools, []);
 });

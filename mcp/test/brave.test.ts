@@ -26,7 +26,11 @@ const payload = {
 
 test("shapes results: joins snippets, adds ISO date, skips empty pages, caps page count", async () => {
   stubFetch(() => payload);
-  const results = await search(testConfig({ searchMaxPages: 3 }), "q");
+  const results = await search(
+    testConfig({ searchMaxPages: 3 }),
+    FAKE_KEY,
+    "q",
+  );
   assert.deepEqual(results, [
     {
       title: "A",
@@ -47,6 +51,7 @@ test("each page gets an equal share of the text budget", async () => {
   }));
   const [r] = await search(
     testConfig({ searchMaxChars: 100, searchMaxPages: 4 }),
+    FAKE_KEY,
     "q",
   );
   assert.equal(r?.text.length, 25);
@@ -54,12 +59,16 @@ test("each page gets an equal share of the text budget", async () => {
 
 test("empty or missing grounding gives no results", async () => {
   stubFetch(() => ({}));
-  assert.deepEqual(await search(testConfig(), "q"), []);
+  assert.deepEqual(await search(testConfig(), FAKE_KEY, "q"), []);
 });
 
 test("sends the query and country, and the key in a header only", async () => {
   const calls = stubFetch(() => payload);
-  await search(testConfig({ searchCountry: "gb" }), "rain in Springfield");
+  await search(
+    testConfig({ searchCountry: "gb" }),
+    FAKE_KEY,
+    "rain in Springfield",
+  );
   const [call] = calls;
   assert.equal(call?.url.searchParams.get("q"), "rain in Springfield");
   assert.equal(call?.url.searchParams.get("country"), "gb");
@@ -70,7 +79,7 @@ test("sends the query and country, and the key in a header only", async () => {
 test("a non-OK status becomes a SearchError", async () => {
   stubFetch(() => new Response("nope", { status: 429 }));
   await assert.rejects(
-    search(testConfig(), "q"),
+    search(testConfig(), FAKE_KEY, "q"),
     (e) => e instanceof SearchError && /429/.test(e.message),
   );
 });
@@ -78,7 +87,7 @@ test("a non-OK status becomes a SearchError", async () => {
 test("a network failure becomes a SearchError that does not carry the key", async () => {
   stubFetch(() => new TypeError("fetch failed"));
   await assert.rejects(
-    search(testConfig(), "q"),
+    search(testConfig(), FAKE_KEY, "q"),
     (e) =>
       e instanceof SearchError &&
       /unreachable/.test(e.message) &&

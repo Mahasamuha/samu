@@ -23,7 +23,12 @@ describe("loadConfig", () => {
       accountsUrl: "http://127.0.0.1:9200",
       accountsGatewayToken: "token-placeholder",
       mcpUrl: undefined,
-      rateLimit: { perMinute: 20, burst: 5 },
+      rateLimit: {
+        perMinute: 20,
+        burst: 5,
+        writePerMinute: 5,
+        writeBurst: 3,
+      },
       logBodyRetentionMs: 24 * 3_600_000,
       logBodySubjects: [],
       logDir: "logs",
@@ -41,6 +46,8 @@ describe("loadConfig", () => {
       MCP_URL: "http://127.0.0.1:9100",
       RATE_LIMIT_PER_MINUTE: "60",
       RATE_LIMIT_BURST: "10",
+      RATE_LIMIT_WRITE_PER_MINUTE: "2",
+      RATE_LIMIT_WRITE_BURST: "1",
       LOG_BODY_RETENTION: "7d",
       LOG_BODY_SUBJECTS: " a, b ,,c ",
       LOG_DIR: "/var/log/gw",
@@ -51,7 +58,12 @@ describe("loadConfig", () => {
     assert.equal(config.port, 9090);
     assert.equal(config.jwksUrl, "https://idp.example.invalid/jwks");
     assert.equal(config.mcpUrl, "http://127.0.0.1:9100");
-    assert.deepEqual(config.rateLimit, { perMinute: 60, burst: 10 });
+    assert.deepEqual(config.rateLimit, {
+      perMinute: 60,
+      burst: 10,
+      writePerMinute: 2,
+      writeBurst: 1,
+    });
     assert.equal(config.logBodyRetentionMs, 7 * 86_400_000);
     assert.deepEqual(config.logBodySubjects, ["a", "b", "c"]);
     assert.equal(config.logDir, "/var/log/gw");

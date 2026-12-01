@@ -53,6 +53,35 @@ Checked on a scratch `maximhq/bifrost:v2.3.1` (loopback only, invalid placeholde
 - **Orphan cleanup in accounts** (`VirtualKeyService`): before creating `samu-<principal id>`, list keys by that name (`search=`, exact match, paged), delete any, log `virtual_key_orphan_deleted` (ids only), then create. A failed delete fails the lookup (nothing is created). Verified end to end: a Bifrost key with the principal's name and no row was deleted and replaced on the next lookup.
 - **A fresh install needs `providers.anthropic` in the Bifrost config** with an empty `keys` list; `deploy/README.md` setup step 2 says so.
 
+## V1 follow-up 2 (2026-11-30): provider key update and delete
+
+Checked on a scratch `maximhq/bifrost:v2.3.1` (loopback only, invalid placeholder keys, `auth_config` enabled; torn down with `down -v`):
+
+| Check | Result |
+|---|---|
+| Replace a provider key's value | `PUT /api/providers/anthropic/keys/{id}` with the full key body (`id`, `name`, `value`, `models`, `weight`) → 200. The masked value in the response and in `GET` changes; the key keeps its id. A virtual key pinned to it stays pinned (its `key_ids` unchanged), and the value survives a restart. An unknown id → 404 `Provider key not found`. |
+| Delete a provider key a virtual key is pinned to | `DELETE /api/providers/anthropic/keys/{id}` → **200**, and the virtual key stays active with an empty key list: inference then answers 400 `no_key_supports_model`. Nothing refuses or cascades. Deleting again → 404. Re-pinning the virtual key to another key restored it at once. |
+| Create again under a deleted id | 200 (the id is free again). |
+
+### Consequences (WP-3)
+
+- **Replace is in place**: `PUT /credentials/anthropic` creates `anthropic-<credential id>` the first time and updates that key's value afterwards, so `BifrostProviderKeyId` never changes and no suffix is needed.
+- **Delete order**: the credential row (and its grants) goes first, then every affected virtual key is re-pinned or deactivated (`repin`), and only then is the provider key deleted from Bifrost, so no virtual key is left pointing at a missing key. If the re-pin or the delete fails, the request is a 502 and the provider key id is logged (`provider_key_cleanup_incomplete`); the credential is already gone, so a retry answers 404, and the gateway's next lookup deactivates the virtual keys.
+- **Orphan sweep**: the leftover key is removed within an hour. The hourly cleanup job, and its run at startup, lists Bifrost's Anthropic provider keys (`GET /api/providers/anthropic/keys`). Any key named `anthropic-<uuid>` that no `ApiKeyCredentials.BifrostProviderKeyId` row points at, and that is still unclaimed five seconds later (a credential write creates the key before its transaction commits), is deleted after re-pinning or deactivating every principal whose virtual key is pinned to it. It logs `provider_key_orphan_deleted` with the id only. Keys with other names, such as the old config-defined one, are never touched. Checked against the scratch Bifrost: the list returns all ids (an empty store gives `"keys": null`), and creating, listing and deleting by id behaves as the sweep assumes.
+- A provider key created for a write whose database step then fails is deleted again.
+
+## WP-3 end-to-end run (2026-11-30)
+
+On a scratch stack (Postgres, accounts, gateway, MCP, Bifrost with the filter, a throwaway HTTPS identity provider; images built from the repo root; placeholder keys; torn down with `down -v`):
+
+- `PUT /credentials/brave` through the gateway answers status and time only; `GET /connectors` shows `own` and no value; no container log holds a placeholder value or a JWT.
+- `tools/list` is empty for a person with no credential, lists `web_search` once Brave is set, and stays empty for a second person. A `web_search` call reaches Brave with the key from accounts (Brave answered 422 to the placeholder).
+- The phone's token sent straight to MCP is 401. An internal token (EdDSA, `iss samu-accounts`, `aud samu-internal`, 60 s, with a `jti`) is accepted by MCP and is 401 at the gateway's `/v1/responses`, `/connectors` and `/credentials/...`.
+- Anthropic: create makes the provider key, the first `/v1/responses` creates the virtual key pinned to it; replace changes the value and keeps the pin; delete deactivates the virtual key, then removes the provider key; a wildcard grant made the second person's key pin to the owner's, and a delete deactivated both.
+- A wildcard grant (inserted with SQL) makes Brave `shared` for the second person (with the owner's display name) and registers `web_search` for them; deleting the owner's credential cascades the grant and removes it again.
+- Write limiter: the ninth quick `PUT` answered 429 with `retry-after`; reads stayed 200.
+- Not covered: a real Anthropic call (placeholder keys only), a master key rotation with `keys:reencrypt` against a database (unit tests only), a signing key rotation across a real week.
+
 ## V2: token claims (2026-11-30)
 
 Checked in the provider's token preview: the access token carries only `iss`, `sub`, `aud`, `exp`, `iat`, `auth_time`, `acr`, `jti`. No name claim.

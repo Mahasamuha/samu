@@ -1,3 +1,5 @@
+import { HttpError } from "@samu/server-kit";
+
 /** One input of an `api_key` connector. Every field is write-only: it is never echoed back. */
 export interface Field {
   name: string;
@@ -126,4 +128,56 @@ export function getConnector(id: string): Connector | undefined {
 /** Only API keys can be granted; OAuth connections never are (docs/phase4-plan.md §2). */
 export function isShareable(connector: Connector): boolean {
   return connector.auth.kind === "api_key";
+}
+
+/** Longest accepted value for one field (docs/phase4-api.md §2). */
+export const MAX_FIELD_LENGTH = 4096;
+
+/** A client-supplied field name is only repeated back when it is short and plain; anything else could be a pasted secret. */
+const SAFE_NAME = /^[A-Za-z0-9_]{1,64}$/;
+
+/**
+ * Validates and normalizes the `fields` of a credential write against the connector's catalog entry: names are
+ * the catalog's camelCase names, every required field is present, values are strings, trimmed, at most 4096
+ * characters. An optional field left blank is dropped. Messages name a field, never a value.
+ * @throws HttpError 400 `invalid_fields`.
+ */
+export function validateFields(
+  connector: Connector,
+  raw: unknown,
+): Record<string, string> {
+  if (connector.auth.kind !== "api_key")
+    throw new Error(`${connector.id} has no fields`);
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    throw invalidFields("fields must be an object");
+  const input = raw as Record<string, unknown>;
+  const known = new Set(connector.auth.fields.map((field) => field.name));
+  for (const name of Object.keys(input))
+    if (!known.has(name))
+      throw invalidFields(
+        SAFE_NAME.test(name) ? `Unknown field: ${name}` : "Unknown field",
+      );
+
+  const fields: Record<string, string> = {};
+  for (const field of connector.auth.fields) {
+    const value = input[field.name];
+    if (value !== undefined && typeof value !== "string")
+      throw invalidFields(`Field ${field.name} must be a string`);
+    const trimmed = value?.trim() ?? "";
+    if (trimmed === "") {
+      if (field.required)
+        throw invalidFields(`Field ${field.name} is required`);
+      continue;
+    }
+    if (trimmed.length > MAX_FIELD_LENGTH)
+      throw invalidFields(
+        `Field ${field.name} is longer than ${MAX_FIELD_LENGTH} characters`,
+      );
+    fields[field.name] = trimmed;
+  }
+  return fields;
+}
+
+function invalidFields(message: string): HttpError {
+  return new HttpError(400, message, {}, "invalid_fields");
 }

@@ -1,5 +1,6 @@
 import { afterEach, mock } from "node:test";
 import type { Config } from "../src/config.js";
+import type { ApiKeyCredential, CredentialSource } from "../src/credentials.js";
 
 // Stubs made with the global mock are undone after every test in the importing file.
 afterEach(() => mock.restoreAll());
@@ -10,16 +11,12 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
   return {
     version: "test",
     port: 0,
-    braveApiKey: FAKE_KEY,
+    accountsUrl: "http://accounts.invalid",
+    accountsMcpToken: "mcp-token-test",
     searchCountry: "us",
     searchMaxChars: 1000,
     searchMaxPages: 3,
-    pirateWeatherApiKey: FAKE_KEY,
     weatherUnits: "us",
-    plexUrl: undefined,
-    plexToken: undefined,
-    plexTlsName: undefined,
-    plexMusicSection: "Music",
     maxBodyBytes: 64 * 1024,
     ...overrides,
   };
@@ -65,4 +62,44 @@ export function stubFetch(route: (url: URL) => Reply): FetchCall[] {
 /** Silences the server's JSON log lines for the current test. */
 export function silenceLogs(): void {
   mock.method(console, "log", () => undefined);
+}
+
+/** Credentials by connector id, as accounts would resolve them for the caller under test. */
+export type FakeCredentials = Record<string, ApiKeyCredential>;
+
+export const ALL_KEYS: FakeCredentials = {
+  brave: { fields: { apiKey: FAKE_KEY } },
+  pirate_weather: { fields: { apiKey: FAKE_KEY } },
+  plex: { fields: { token: FAKE_KEY, url: "https://127.0.0.1:32400" } },
+};
+
+/**
+ * A credential source that answers from `credentials`, honoring the requested connector list like accounts does,
+ * and records each request.
+ */
+export function fakeCredentials(
+  credentials: FakeCredentials = ALL_KEYS,
+): CredentialSource & {
+  requests: Array<{
+    authorization: string;
+    connectors: readonly string[] | undefined;
+  }>;
+} {
+  const requests: Array<{
+    authorization: string;
+    connectors: readonly string[] | undefined;
+  }> = [];
+  return {
+    requests,
+    resolve: (authorization, connectors) => {
+      requests.push({ authorization, connectors });
+      return Promise.resolve(
+        Object.fromEntries(
+          Object.entries(credentials).filter(
+            ([id]) => !connectors || connectors.includes(id),
+          ),
+        ),
+      );
+    },
+  };
 }

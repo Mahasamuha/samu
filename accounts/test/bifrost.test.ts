@@ -223,6 +223,56 @@ describe("BifrostClient", () => {
     );
   });
 
+  test("replaces a provider key's value in place with PUT, keeping its id", async () => {
+    const { bifrost, calls } = client(() => Response.json({}));
+    await bifrost.updateProviderKey({
+      id: "anthropic-1",
+      name: "anthropic-1",
+      value: "sk-ant-new",
+      models: ["m"],
+    });
+    assert.equal(calls[0]?.method, "PUT");
+    assert.match(
+      calls[0]?.url ?? "",
+      /\/api\/providers\/anthropic\/keys\/anthropic-1$/,
+    );
+    assert.deepEqual(calls[0]?.body, {
+      id: "anthropic-1",
+      name: "anthropic-1",
+      value: "sk-ant-new",
+      models: ["m"],
+      weight: 1,
+    });
+  });
+
+  test("deleting a provider key that is already gone is not an error; other failures are", async () => {
+    const gone = client(() => new Response("{}", { status: 404 }));
+    await gone.bifrost.deleteProviderKey("k");
+    const broken = client(() => new Response("{}", { status: 500 }));
+    await assert.rejects(
+      broken.bifrost.deleteProviderKey("k"),
+      (e) => e instanceof BifrostError && e.status === 500,
+    );
+  });
+
+  test("lists provider key ids, and an empty store (null) is an empty list", async () => {
+    const some = client(() =>
+      Response.json({
+        keys: [{ id: "a", value: { value: "sk-a****" } }, { id: "b" }],
+        total: 2,
+      }),
+    );
+    assert.deepEqual(await some.bifrost.listProviderKeyIds(), ["a", "b"]);
+    assert.match(
+      some.calls[0]?.url ?? "",
+      /\/api\/providers\/anthropic\/keys$/,
+    );
+    const none = client(() => Response.json({ keys: null, total: 0 }));
+    assert.deepEqual(await none.bifrost.listProviderKeyIds(), []);
+    const bad = client(() => Response.json({ nope: 1 }));
+    await assert.rejects(bad.bifrost.listProviderKeyIds(), BifrostError);
+  });
+
   test("error statuses become typed errors whose message redacts key values", async () => {
     const { bifrost } = client(
       () =>

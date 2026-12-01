@@ -15,12 +15,14 @@ import {
   shutdownOnSignal,
   TokenVerifier,
 } from "@samu/server-kit";
-import { AccountsClient } from "./accountsClient.js";
+import { AccountsClient, relayToAccounts } from "./accountsClient.js";
 import { ResponseCapture } from "./capture.js";
 import { loadConfig } from "./config.js";
+import { InternalTokens } from "./internalToken.js";
 import { BodyLog, DebugSwitch } from "./logging.js";
 import { forward, type Upstream } from "./proxy.js";
 import { RateLimiter } from "./rateLimit.js";
+import { findRoute } from "./routes.js";
 import { VirtualKeyResolver } from "./virtualKey.js";
 
 const config = loadConfig();
@@ -29,11 +31,16 @@ const limiter = new RateLimiter(
   config.rateLimit.perMinute,
   config.rateLimit.burst,
 );
+const writeLimiter = new RateLimiter(
+  config.rateLimit.writePerMinute,
+  config.rateLimit.writeBurst,
+);
 const accounts = new AccountsClient({
   baseUrl: config.accountsUrl,
   serviceToken: config.accountsGatewayToken,
 });
 const virtualKeys = new VirtualKeyResolver({ accounts });
+const internalTokens = new InternalTokens({ accounts });
 const bodySubjects = new Set(config.logBodySubjects);
 const debug = new DebugSwitch(config.debugDurationMs);
 const bodyLog = new BodyLog(
@@ -50,14 +57,14 @@ interface RouteContext {
   authorization: string;
 }
 
-// The only routes: GET /healthz and the POST routes below, each forwarded to its private upstream.
-// Everything else is 404. Routes are added deliberately and recorded in docs/plan.md.
-const ROUTES: Record<
-  string,
+// How each route reaches its private upstream. The routes themselves (the allowlist) are in routes.ts; everything
+// else is 404.
+const UPSTREAMS: Record<
+  "llm" | "mcp",
   { enabled: boolean; upstream: (context: RouteContext) => Promise<Upstream> }
 > = {
   // The LLM gateway, with the caller's own virtual key (from accounts) attached here.
-  "/v1/responses": {
+  llm: {
     enabled: true,
     upstream: async (context) => ({
       url: `${config.upstreamUrl}/v1/responses`,
@@ -67,11 +74,17 @@ const ROUTES: Record<
       onRejected: () => virtualKeys.drop(context.subject),
     }),
   },
-  // The MCP server (remote tools). No key: it is reachable only from here.
-  "/mcp": {
+  // The MCP server (remote tools), with a short-lived internal token from accounts. The phone's own token
+  // never goes to it.
+  mcp: {
     enabled: config.mcpUrl !== undefined,
-    upstream: () =>
-      Promise.resolve({ url: `${config.mcpUrl}/mcp`, headers: {} }),
+    upstream: async (context) => ({
+      url: `${config.mcpUrl}/mcp`,
+      headers: {
+        authorization: `Bearer ${await internalTokens.get(context.subject, context.authorization)}`,
+      },
+      onRejected: () => internalTokens.drop(context.subject),
+    }),
   },
 };
 
@@ -93,30 +106,56 @@ async function handle(
   let request: unknown;
   let capture: ResponseCapture | undefined;
   try {
-    const route = req.method === "POST" ? ROUTES[pathname] : undefined;
+    const method = req.method ?? "";
+    const route = findRoute(method, pathname);
     // A route that is configured off (no MCP_URL) answers like an unknown one, before any token check.
-    if (!route?.enabled) throw new HttpError(404, "Not found");
+    if (
+      !route ||
+      (route.target !== "accounts" && !UPSTREAMS[route.target].enabled)
+    )
+      throw new HttpError(404, "Not found");
 
     subject = (await verifier.verify(req.headers.authorization)).subject;
 
     const retryAfter = limiter.take(subject);
-    if (retryAfter > 0)
-      throw new HttpError(429, "Rate limit exceeded", {
-        "retry-after": String(retryAfter),
+    if (retryAfter > 0) throw rateLimited(retryAfter);
+    const writeRetryAfter = route.write ? writeLimiter.take(subject) : 0;
+    if (writeRetryAfter > 0) throw rateLimited(writeRetryAfter);
+
+    const authorization = req.headers.authorization as string;
+    const hasBody = method === "POST" || method === "PUT";
+    const body = hasBody ? await readBody(req, config.maxBodyBytes) : undefined;
+    const parsed = body && parseJsonObject(body);
+
+    if (route.target === "accounts") {
+      // Credential values travel in this body: it is never captured or logged.
+      status = await relayToAccounts(
+        accounts,
+        method,
+        pathname,
+        authorization,
+        parsed,
+        res,
+      );
+    } else {
+      request = parsed;
+      const upstream = await UPSTREAMS[route.target].upstream({
+        subject,
+        authorization,
       });
 
-    const body = await readBody(req, config.maxBodyBytes);
-    request = parseJsonObject(body);
-
-    const upstream = await route.upstream({
-      subject,
-      authorization: req.headers.authorization as string,
-    });
-
-    // Bodies hold prompts and replies: only listed subjects are ever captured, debug mode included.
-    if (bodyLog.enabled && bodySubjects.has(subject))
-      capture = new ResponseCapture();
-    status = await forward(upstream, req, requestId, body, res, capture);
+      // Bodies hold prompts and replies: only listed subjects are ever captured, debug mode included.
+      if (bodyLog.enabled && bodySubjects.has(subject))
+        capture = new ResponseCapture();
+      status = await forward(
+        upstream,
+        req,
+        requestId,
+        body as Buffer<ArrayBuffer>,
+        res,
+        capture,
+      );
+    }
   } catch (e) {
     status = respondWithError(res, e, { requestId });
   } finally {
@@ -146,6 +185,12 @@ async function handle(
         );
     }
   }
+}
+
+function rateLimited(retryAfter: number): HttpError {
+  return new HttpError(429, "Rate limit exceeded", {
+    "retry-after": String(retryAfter),
+  });
 }
 
 const server = createServer((req, res) => void handle(req, res));

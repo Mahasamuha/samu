@@ -29,6 +29,9 @@ export interface CreateProviderKey {
   models: string[];
 }
 
+/** Same shape as create: Bifrost's update replaces the key's definition, including its value. */
+export type UpdateProviderKey = CreateProviderKey;
+
 export interface CreateVirtualKey {
   name: string;
   providerKeyIds: string[];
@@ -54,6 +57,14 @@ export interface VirtualKeyInfo {
 /** The slice of Bifrost's management API that accounts uses. An interface so the logic on top can be tested. */
 export interface BifrostAdmin {
   createProviderKey(key: CreateProviderKey): Promise<void>;
+  /**
+   * Replaces the value of an existing provider key in place; virtual keys pinned to it stay pinned
+   * (docs/phase4-notes.md, V1 follow-up 2).
+   */
+  updateProviderKey(key: UpdateProviderKey): Promise<void>;
+  /** Ids of every Anthropic provider key in Bifrost. */
+  listProviderKeyIds(): Promise<string[]>;
+  /** Deletes a provider key; one that is already gone is not an error. A virtual key still pinned to it is left with no keys, so re-pin those first. */
   deleteProviderKey(id: string): Promise<void>;
   /** Returns the generated key value, which Bifrost only ever shows here. */
   createVirtualKey(
@@ -85,7 +96,7 @@ export interface BifrostClientOptions extends Pick<
 
 /**
  * Bifrost's management API over HTTP Basic with the admin account. Request shapes and behavior were verified on
- * v2.3.1 (docs/phase4-notes.md V1); `deleteProviderKey` was not; virtual key listing and deletion: docs/phase4-notes.md, "V1 follow-up".
+ * v2.3.1 (docs/phase4-notes.md V1); provider key update and delete: docs/phase4-notes.md, "V1 follow-up 2"; virtual key listing and deletion: docs/phase4-notes.md, "V1 follow-up".
  */
 export class BifrostClient implements BifrostAdmin {
   private readonly authorization: string;
@@ -111,12 +122,51 @@ export class BifrostClient implements BifrostAdmin {
     );
   }
 
-  async deleteProviderKey(id: string): Promise<void> {
+  async updateProviderKey(key: UpdateProviderKey): Promise<void> {
     await this.call(
-      "delete provider key",
-      "DELETE",
-      `/providers/${PROVIDER}/keys/${encodeURIComponent(id)}`,
+      "update provider key",
+      "PUT",
+      `/providers/${PROVIDER}/keys/${encodeURIComponent(key.id)}`,
+      {
+        id: key.id,
+        name: key.name,
+        value: key.value,
+        models: key.models,
+        weight: 1,
+      },
     );
+  }
+
+  async listProviderKeyIds(): Promise<string[]> {
+    const body = await this.call(
+      "list provider keys",
+      "GET",
+      `/providers/${PROVIDER}/keys`,
+    );
+    const keys = (body as { keys?: unknown } | undefined)?.keys;
+    if (keys === null) return [];
+    if (!Array.isArray(keys))
+      throw new BifrostError(
+        "list provider keys",
+        undefined,
+        "response has no key list",
+      );
+    return (keys as Array<Record<string, unknown>>).flatMap((key) =>
+      typeof key.id === "string" ? [key.id] : [],
+    );
+  }
+
+  async deleteProviderKey(id: string): Promise<void> {
+    try {
+      await this.call(
+        "delete provider key",
+        "DELETE",
+        `/providers/${PROVIDER}/keys/${encodeURIComponent(id)}`,
+      );
+    } catch (e) {
+      if (e instanceof BifrostError && e.status === 404) return;
+      throw e;
+    }
   }
 
   async createVirtualKey(

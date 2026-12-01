@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   customType,
   integer,
+  jsonb,
   pgTable,
   text,
   timestamp,
@@ -138,4 +139,13 @@ export const virtualKeys = pgTable("VirtualKeys", {
   pinnedProviderKeyId: text("PinnedProviderKeyId"),
   createdAt: utcTimestamp("CreatedAt"),
   updatedAt: utcTimestamp("UpdatedAt"),
+});
+
+export const signingKeys = pgTable("SigningKeys", {
+  kid: text("Kid").primaryKey(),
+  // Ed25519 public key only; the private half exists in memory and nowhere else.
+  publicJwk: jsonb("PublicJwk").$type<Record<string, string>>().notNull(),
+  notBefore: timestamp("NotBefore").notNull(),
+  expiresAt: timestamp("ExpiresAt").notNull(),
+  createdAt: utcTimestamp("CreatedAt"),
 });

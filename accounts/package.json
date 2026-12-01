@@ -18,12 +18,14 @@
     "format:check": "prettier --check --ignore-path ../.prettierignore .",
     "db:generate": "drizzle-kit generate",
     "seed:owner": "node dist/cli/seedOwner.js",
+    "keys:reencrypt": "node dist/cli/reencrypt.js",
     "principal:name": "node dist/cli/principalName.js",
     "principal:list": "node dist/cli/principalList.js"
   },
   "dependencies": {
     "@samu/server-kit": "link:../server-kit",
     "drizzle-orm": "0.45.4",
+    "jose": "6.2.12",
     "pg": "8.23.1"
   },
   "devDependencies": {

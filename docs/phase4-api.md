@@ -270,7 +270,7 @@ Signing keys:
 
 - Accounts generates an Ed25519 key pair in memory at startup and every 7 days; each key is valid 9 days from creation (`NotBefore` = creation, `ExpiresAt` = +9 d). The private key is never written to disk, logged or sent. Signing uses the newest key.
 - Accounts stores each public half in `SigningKeys` (§8) when it creates it, so keys from before a restart still verify until they expire. Expired rows are deleted by the hourly cleanup.
-- `GET /internal/signing-keys` (MCP token; no user or internal token): `{ "keys": [JWK with kid, plus notBefore and expiresAt] }` for keys whose window includes now. MCP caches it for 5 minutes and refetches once on an unknown `kid`.
+- `GET /internal/signing-keys` (MCP token; no user or internal token): `{ "keys": [JWK with kid, plus notBefore and expiresAt as ISO 8601 strings] }` for keys whose window includes now. MCP caches it for 5 minutes and refetches once on an unknown `kid`.
 - A restart creates a new key; earlier keys stay valid until they expire, which matters only for tokens minted in the last minute.
 
 ## 4. Virtual keys and the Anthropic credential
@@ -347,7 +347,7 @@ Initial entries:
 | `identity_provider_unavailable` | 503 | all bearer routes | Today's 503 when the JWKS can't be fetched, now with a reason |
 | `upstream_unavailable` | 502 | gateway | Bifrost or the MCP service unreachable |
 | `upstream_rejected` | 502 | gateway | Bifrost or MCP answered 401/403 to the credentials the gateway attached; on `/v1/responses` it also drops the cached virtual key |
-| `bifrost_unavailable` | 502 | accounts | The Bifrost admin API failed. The gateway reports any non-403 accounts failure as 503 `accounts_unavailable` |
+| `bifrost_unavailable` | 502 | accounts (internal) | The Bifrost admin API failed. This is what accounts answers the gateway; the gateway reports any accounts failure, this one included, to the phone as 503 `accounts_unavailable` |
 | `internal_error` | 500 | all | Unexpected error, logged with a request id |
 
 The existing gateway errors gain a `reason` in WP-2; their `code` and `message` don't change, so the app keeps working unchanged until WP-5.
@@ -356,7 +356,7 @@ The existing gateway errors gain a `reason` in WP-2; their `code` and `message` 
 
 In the container: `docker compose exec [-it] accounts node dist/cli/<name>.js …` (`seedOwner`, `principalName`, `principalList`); the image has no pnpm. In a checkout, `pnpm run <script> -- …`. Inputs come from env or a prompt, never from arguments that land in shell history, and are never logged.
 
-- `seed:owner -- --sub <sub>`: creates the owner principal; imports `SEED_ANTHROPIC_API_KEY` as their `anthropic` credential with a new Bifrost provider key holding the literal value (`anthropic-<credential id>`; the config-defined key is an `env.` reference and must not be adopted), and adopts the existing VK (`SEED_BIFROST_VIRTUAL_KEY_ID`, `SEED_BIFROST_VIRTUAL_KEY`), budget and spend included, re-pinned to the new provider key. In WP-3 it also imports `SEED_BRAVE_API_KEY`, `SEED_PIRATE_WEATHER_API_KEY` and `SEED_PLEX_*`. Idempotent: rerunning reuses the existing provider key and only re-pins the virtual key; it doesn't duplicate rows. Changing the key's value is `PUT /credentials/anthropic` (WP-3).
+- `seed:owner -- --sub <sub>`: creates the owner principal; imports `SEED_ANTHROPIC_API_KEY` as their `anthropic` credential with a new Bifrost provider key holding the literal value (`anthropic-<credential id>`; the config-defined key is an `env.` reference and must not be adopted), and adopts the existing VK (`SEED_BIFROST_VIRTUAL_KEY_ID`, `SEED_BIFROST_VIRTUAL_KEY`), budget and spend included, re-pinned to the new provider key. In WP-3 it also imports `SEED_BRAVE_API_KEY`, `SEED_PIRATE_WEATHER_API_KEY` and `SEED_PLEX_*`. Idempotent: rerunning reuses the existing provider key and only re-pins the virtual key; it doesn't duplicate rows. `--only connectors` skips the Anthropic values and imports just the other connectors, for a rerun after the first seed. `keys:reencrypt` (`node dist/cli/reencrypt.js`) moves every sealed value to the current master key and deletes pending OAuth flows still on an old key. Changing the key's value is `PUT /credentials/anthropic` (WP-3).
 - `principal:name -- --id <principal id> --name <display name>`: sets a display name, for when userinfo has none.
 - `principal:list`: ids, display names, last seen. No subjects.
 

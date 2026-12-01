@@ -19,6 +19,7 @@ import {
   listen,
   makeKey,
   readAll,
+  signInternalToken,
   signToken,
   waitFor,
   type Handler,
@@ -29,6 +30,7 @@ import { startGateway, type RunningGateway } from "./helpers.js";
 
 const PHONE_TOKEN_MARKER = "phone-token";
 const VIRTUAL_KEY = "vk-test-secret";
+const INTERNAL_TOKEN = "internal-token-test";
 
 interface Seen {
   method: string | undefined;
@@ -70,10 +72,19 @@ describe("gateway", () => {
     respond: Handler;
     url: string;
   }
-  const keyAnswer: Handler = (_req, res) =>
-    void res
+  /** The default fake accounts: a virtual key for the lookup, an internal token for the exchange. */
+  const keyAnswer: Handler = (req, res) => {
+    const reply =
+      req.url === "/internal/token-exchange"
+        ? {
+            token: INTERNAL_TOKEN,
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          }
+        : { virtualKey: VIRTUAL_KEY };
+    res
       .writeHead(200, { "content-type": "application/json" })
-      .end(JSON.stringify({ virtualKey: VIRTUAL_KEY }));
+      .end(JSON.stringify(reply));
+  };
 
   async function fakeAccounts(): Promise<FakeAccounts> {
     const fake: FakeAccounts = { seen: [], respond: keyAnswer, url: "" };
@@ -189,6 +200,24 @@ describe("gateway", () => {
         ["POST", "/mcp/extra"],
         ["GET", "/metrics"],
         ["GET", "/healthz/"],
+        ["POST", "/connectors"],
+        ["GET", "/connectors/"],
+        ["GET", "/credentials/brave"],
+        ["POST", "/credentials/brave"],
+        ["PUT", "/credentials/Brave"],
+        ["PUT", "/credentials/1brave"],
+        ["PUT", "/credentials/brave/extra"],
+        ["PUT", "/credentials/"],
+        ["DELETE", "/credentials"],
+        ["GET", "/grants"],
+        ["POST", "/grants"],
+        ["DELETE", "/grants/6f1c2d3e-0b9e-4a71-8d11-123456789abc"],
+        ["POST", "/connect/plex/start"],
+        ["GET", "/connect/callback"],
+        ["GET", "/internal/virtual-key"],
+        ["POST", "/internal/token-exchange"],
+        ["POST", "/internal/resolve"],
+        ["GET", "/internal/signing-keys"],
       ];
       for (const [method, route] of attempts) {
         const res = await fetch(gw.url + route, {
@@ -199,7 +228,7 @@ describe("gateway", () => {
         assert.equal(res.status, 404, `${method} ${route}`);
       }
       assert.equal(
-        up.seen.length + mcp.seen.length,
+        up.seen.length + mcp.seen.length + gw.accounts.seen.length,
         0,
         "nothing reached an upstream",
       );
@@ -375,7 +404,7 @@ describe("gateway", () => {
       );
     });
 
-    test("/mcp is forwarded with no authorization at all, but keeps the protocol version", async () => {
+    test("/mcp is forwarded with an internal token instead of the phone's, and keeps the protocol version", async () => {
       const mcp = await recordingUpstream();
       const gw = await gateway({ MCP_URL: `${mcp.server.url}/` });
       const res = await post(
@@ -389,7 +418,11 @@ describe("gateway", () => {
       const seen = mcp.seen[0];
       assert.ok(seen);
       assert.equal(seen.url, "/mcp");
-      assert.equal(seen.headers.authorization, undefined);
+      assert.equal(seen.headers.authorization, `Bearer ${INTERNAL_TOKEN}`);
+      assert.ok(
+        !JSON.stringify(seen).includes(token),
+        "the phone's token never reaches MCP",
+      );
       assert.equal(seen.headers["mcp-protocol-version"], "2025-06-18");
     });
   });
@@ -499,11 +532,331 @@ describe("gateway", () => {
       assert.equal(gw.accounts.seen.length, 2);
     });
 
-    test("/mcp does not consult accounts", async () => {
+    test("/mcp asks accounts for a token, not for a virtual key", async () => {
       const mcp = await recordingUpstream();
       const gw = await gateway({ MCP_URL: mcp.server.url });
       assert.equal((await post(gw, "/mcp")).status, 200);
+      assert.deepEqual(
+        gw.accounts.seen.map((s) => `${s.method} ${s.url}`),
+        ["POST /internal/token-exchange"],
+      );
+    });
+  });
+
+  describe("internal token for /mcp", () => {
+    const exchanges = (gw: { accounts: FakeAccounts }) =>
+      gw.accounts.seen.filter((s) => s.url === "/internal/token-exchange");
+
+    test("exchanges the phone's token at accounts with the service token, and caches it per subject", async () => {
+      const mcp = await recordingUpstream();
+      const gw = await gateway({ MCP_URL: mcp.server.url });
+      assert.equal((await post(gw, "/mcp")).status, 200);
+      assert.equal((await post(gw, "/mcp")).status, 200);
+      assert.equal(
+        exchanges(gw).length,
+        1,
+        "the second request used the cache",
+      );
+      const asked = exchanges(gw)[0];
+      assert.equal(asked?.method, "POST");
+      assert.equal(asked?.headers.authorization, `Bearer ${token}`);
+      assert.equal(
+        asked?.headers["x-samu-service-token"],
+        "gateway-token-test",
+      );
+
+      const other = await signToken(key, { sub: "someone-else" });
+      await post(
+        gw,
+        "/mcp",
+        { input: "hi" },
+        { authorization: `Bearer ${other}` },
+      );
+      assert.equal(
+        exchanges(gw).length,
+        2,
+        "another subject has its own token",
+      );
+    });
+
+    test("a token within 10 seconds of expiring is exchanged again", async () => {
+      const mcp = await recordingUpstream();
+      const gw = await gateway({ MCP_URL: mcp.server.url });
+      gw.accounts.respond = (_req, res) =>
+        void res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({
+            token: INTERNAL_TOKEN,
+            expiresAt: new Date(Date.now() + 5_000).toISOString(),
+          }),
+        );
+      await post(gw, "/mcp");
+      await post(gw, "/mcp");
+      assert.equal(exchanges(gw).length, 2);
+    });
+
+    test("any accounts failure, a 403 included, is 503 accounts_unavailable and MCP is never reached", async () => {
+      const mcp = await recordingUpstream();
+      for (const status of [403, 401, 500]) {
+        const gw = await gateway({ MCP_URL: mcp.server.url });
+        gw.accounts.respond = (_req, res) =>
+          void res
+            .writeHead(status, { "content-type": "application/json" })
+            .end("{}");
+        const res = await post(gw, "/mcp");
+        assert.equal(res.status, 503, `accounts ${status}`);
+        assert.equal(
+          ((await res.json()) as { error: { reason: string } }).error.reason,
+          "accounts_unavailable",
+        );
+      }
+      const malformed = await gateway({ MCP_URL: mcp.server.url });
+      malformed.accounts.respond = (_req, res) =>
+        void res
+          .writeHead(200, { "content-type": "application/json" })
+          .end('{"token":""}');
+      assert.equal((await post(malformed, "/mcp")).status, 503);
+      const unreachable = await gateway({
+        MCP_URL: mcp.server.url,
+        ACCOUNTS_URL: "http://127.0.0.1:1",
+      });
+      assert.equal((await post(unreachable, "/mcp")).status, 503);
+      assert.equal(mcp.seen.length, 0);
+    });
+
+    test("an MCP 401 is a 502 upstream_rejected and drops the cached token", async () => {
+      const mcp = await recordingUpstream(
+        (_req, res) =>
+          void res
+            .writeHead(401, { "content-type": "application/json" })
+            .end("{}"),
+      );
+      const gw = await gateway({ MCP_URL: mcp.server.url });
+      const first = await post(gw, "/mcp");
+      assert.equal(first.status, 502);
+      await post(gw, "/mcp");
+      assert.equal(exchanges(gw).length, 2);
+    });
+
+    test("an internal token is not accepted at the gateway's own routes", async () => {
+      const up = await recordingUpstream();
+      const gw = await gateway({ UPSTREAM_URL: up.server.url });
+      const internalKey = await makeKey("internal-key", "EdDSA");
+      const replayed = await signInternalToken(internalKey, {
+        sub: PHONE_TOKEN_MARKER,
+      });
+      for (const [method, route] of [
+        ["POST", "/v1/responses"],
+        ["GET", "/connectors"],
+        ["PUT", "/credentials/brave"],
+      ] as const) {
+        const res = await fetch(gw.url + route, {
+          method,
+          headers: {
+            authorization: `Bearer ${replayed}`,
+            "content-type": "application/json",
+          },
+          body: method === "GET" ? undefined : '{"fields":{}}',
+        });
+        assert.equal(res.status, 401, `${method} ${route}`);
+      }
+      assert.equal(up.seen.length, 0);
       assert.equal(gw.accounts.seen.length, 0);
+    });
+  });
+
+  describe("control routes to accounts", () => {
+    const SECRET = "brave-secret-value-0123456789";
+    const put = (
+      gw: RunningGateway,
+      connector = "brave",
+      body: unknown = { fields: { apiKey: SECRET } },
+    ) =>
+      fetch(`${gw.url}/credentials/${connector}`, {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      });
+    const withBody = (
+      gw: { accounts: FakeAccounts },
+      status: number,
+      body: string | undefined,
+      headers: Record<string, string> = { "content-type": "application/json" },
+    ) => {
+      gw.accounts.respond = (req, res) => {
+        void readAll(req).then((received) => {
+          gw.accounts.seen.at(-1)!.body = received.toString("utf8");
+          res.writeHead(status, headers).end(body);
+        });
+      };
+    };
+
+    test("GET /connectors is forwarded with the phone's token and the service token; the answer comes back", async () => {
+      const gw = await gateway();
+      withBody(gw, 200, '{"connectors":[]}');
+      const res = await fetch(`${gw.url}/connectors`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), { connectors: [] });
+      assert.equal(res.headers.get("content-type"), "application/json");
+      const seen = gw.accounts.seen[0];
+      assert.equal(seen?.method, "GET");
+      assert.equal(seen?.url, "/connectors");
+      assert.equal(seen?.headers.authorization, `Bearer ${token}`);
+      assert.equal(seen?.headers["x-samu-service-token"], "gateway-token-test");
+    });
+
+    test("PUT forwards the JSON body and returns accounts' status answer", async () => {
+      const gw = await gateway();
+      const answer =
+        '{"connector":"brave","status":"own","updatedAt":"2026-12-01T00:00:00Z"}';
+      withBody(gw, 200, answer);
+      const res = await put(gw);
+      assert.equal(res.status, 200);
+      assert.equal(await res.text(), answer);
+      const seen = gw.accounts.seen[0];
+      assert.equal(seen?.method, "PUT");
+      assert.equal(seen?.url, "/credentials/brave");
+      assert.deepEqual(JSON.parse(seen?.body ?? ""), {
+        fields: { apiKey: SECRET },
+      });
+      assert.equal(seen?.headers["content-type"], "application/json");
+    });
+
+    test("DELETE is forwarded and a 204 has no body and no content-type", async () => {
+      const gw = await gateway();
+      withBody(gw, 204, undefined, {});
+      const res = await fetch(`${gw.url}/credentials/plex`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${token}` },
+      });
+      assert.equal(res.status, 204);
+      assert.equal(await res.text(), "");
+      assert.equal(res.headers.get("content-type"), null);
+      assert.equal(gw.accounts.seen[0]?.url, "/credentials/plex");
+    });
+
+    test("accounts' client errors keep their status and reason; its other headers stay behind", async () => {
+      const gw = await gateway();
+      withBody(
+        gw,
+        400,
+        '{"error":{"message":"Field apiKey is required","code":400,"reason":"invalid_fields"}}',
+        {
+          "content-type": "application/json",
+          "set-cookie": "leak=1",
+          "x-internal": "yes",
+        },
+      );
+      const res = await put(gw, "brave", { fields: {} });
+      assert.equal(res.status, 400);
+      assert.equal(
+        ((await res.json()) as { error: { reason: string } }).error.reason,
+        "invalid_fields",
+      );
+      assert.equal(res.headers.get("set-cookie"), null);
+      assert.equal(res.headers.get("x-internal"), null);
+    });
+
+    test("accounts 5xx, 401, 403 and an unreachable accounts are 503 accounts_unavailable", async () => {
+      for (const status of [500, 502, 401, 403]) {
+        const gw = await gateway();
+        withBody(gw, status, "{}");
+        const res = await fetch(`${gw.url}/connectors`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        assert.equal(res.status, 503, `accounts ${status}`);
+        assert.equal(
+          ((await res.json()) as { error: { reason: string } }).error.reason,
+          "accounts_unavailable",
+        );
+      }
+      const down = await gateway({ ACCOUNTS_URL: "http://127.0.0.1:1" });
+      const res = await fetch(`${down.url}/connectors`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      assert.equal(res.status, 503);
+    });
+
+    test("a PUT body that isn't a JSON object is a 400 and never reaches accounts", async () => {
+      const gw = await gateway();
+      for (const body of ["not json", "[1]"]) {
+        const res = await put(gw, "brave", body);
+        assert.equal(res.status, 400);
+      }
+      assert.equal(gw.accounts.seen.length, 0);
+    });
+
+    test("control routes need a valid token", async () => {
+      const gw = await gateway();
+      const res = await fetch(`${gw.url}/connectors`);
+      assert.equal(res.status, 401);
+      assert.equal(gw.accounts.seen.length, 0);
+    });
+
+    test("credential values never reach the logs, even for a subject whose bodies are logged", async () => {
+      const gw = await gateway({ LOG_BODY_RETENTION: "1h" });
+      withBody(gw, 200, '{"connector":"brave","status":"own","updatedAt":"x"}');
+      assert.equal((await put(gw)).status, 200);
+      await waitFor(() => gw.output().includes('"path":"/credentials/brave"'));
+      assert.ok(!gw.output().includes(SECRET));
+      const files = (await readdir(gw.logDir)).filter((n) =>
+        n.startsWith("bodies-"),
+      );
+      for (const file of files)
+        assert.ok(
+          !(await readFile(path.join(gw.logDir, file), "utf8")).includes(
+            SECRET,
+          ),
+        );
+    });
+
+    test("PUT and DELETE take the write limiter on top of the standard one; GET does not", async () => {
+      const gw = await gateway({
+        RATE_LIMIT_WRITE_BURST: "2",
+        RATE_LIMIT_WRITE_PER_MINUTE: "1",
+      });
+      withBody(gw, 200, "{}");
+      assert.equal((await put(gw)).status, 200);
+      const del = () =>
+        fetch(`${gw.url}/credentials/brave`, {
+          method: "DELETE",
+          headers: { authorization: `Bearer ${token}` },
+        });
+      assert.equal((await del()).status, 200);
+      const limited = await put(gw);
+      assert.equal(limited.status, 429);
+      assert.ok(Number(limited.headers.get("retry-after")) > 0);
+      assert.equal((await del()).status, 429);
+      const reads = await fetch(`${gw.url}/connectors`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      assert.equal(reads.status, 200, "reads are not write-limited");
+      const before = gw.accounts.seen.length;
+      await put(gw);
+      assert.equal(
+        gw.accounts.seen.length,
+        before,
+        "a limited write never reaches accounts",
+      );
+
+      const otherUser = await signToken(key, { sub: "someone-else" });
+      const other = await fetch(`${gw.url}/credentials/brave`, {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${otherUser}`,
+          "content-type": "application/json",
+        },
+        body: '{"fields":{}}',
+      });
+      assert.equal(
+        other.status,
+        200,
+        "another subject has its own write bucket",
+      );
     });
   });
 

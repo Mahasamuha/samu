@@ -11,4 +11,6 @@ export interface Principal {
 export interface PrincipalStore {
   /** Inserts the principal on first sight, otherwise bumps `LastSeenAt`. */
   upsertBySubject(subject: string): Promise<Principal>;
+  /** The principal for a subject, without creating or touching it. */
+  findBySubject(subject: string): Promise<Principal | undefined>;
 }

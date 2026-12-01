@@ -102,6 +102,7 @@ describe("seedOwner", () => {
       principal,
       credentialId: "cred-id",
       reused: false,
+      imported: [],
     });
     assert.deepEqual(created, [
       {

@@ -1,6 +1,5 @@
 import { request } from "node:https";
 import { checkServerIdentity } from "node:tls";
-import type { Config } from "./config.js";
 
 /**
  * `music_find` backed by the user's Plex music library: turns what the user said into the exact names
@@ -50,8 +49,18 @@ const MAX_SUGGESTIONS = 5;
 /** Genres and playlists listed when none matches. */
 const MAX_LISTED = 40;
 
+/** A person's Plex connection, as stored by accounts (docs/phase4-api.md §5). */
+export interface PlexFields {
+  token: string;
+  url: string;
+  /** The name on the server's certificate when it differs from the host in `url` (a *.plex.direct name). */
+  tlsName?: string;
+  /** Title of the library section holding the music; "Music" when unset. */
+  musicSection?: string;
+}
+
 export async function musicFind(
-  config: Config,
+  config: PlexFields,
   req: MusicRequest,
 ): Promise<MusicResult> {
   const section = await musicSection(config);
@@ -180,36 +189,35 @@ function bestTitle(titles: string[], name: string): string | undefined {
 }
 
 /** The key of the library section named in the config. */
-async function musicSection(config: Config): Promise<string> {
+async function musicSection(config: PlexFields): Promise<string> {
   const json = (await get(config, "/library/sections")) as {
     MediaContainer?: { Directory?: (Entry & { key: string })[] };
   };
-  const wanted = normalize(config.plexMusicSection);
+  const sectionName = config.musicSection ?? "Music";
+  const wanted = normalize(sectionName);
   const section = json.MediaContainer?.Directory?.find(
     (entry) => entry.type === "artist" && normalize(entry.title) === wanted,
   );
   if (!section)
-    throw new PlexError(
-      `No music library section called ${config.plexMusicSection}`,
-    );
+    throw new PlexError(`No music library section called ${sectionName}`);
   return section.key;
 }
 
 /**
  * GET against the Plex server. Plex serves a certificate issued for a *.plex.direct name, not the LAN
- * host, so with PLEX_TLS_NAME the certificate is checked against that name instead of the URL's host.
+ * host, so with a TLS name the certificate is checked against that name instead of the URL's host.
  * The CA chain is always verified. The token travels in a header and appears in no message or log.
  */
-function get(config: Config, path: string): Promise<Container> {
+function get(config: PlexFields, path: string): Promise<Container> {
   return new Promise((resolve, reject) => {
-    const tlsName = config.plexTlsName;
+    const tlsName = config.tlsName;
     const req = request(
-      new URL(path, config.plexUrl),
+      new URL(path, config.url),
       {
         method: "GET",
         headers: {
           accept: "application/json",
-          "x-plex-token": config.plexToken ?? "",
+          "x-plex-token": config.token,
           "x-plex-product": "Samu",
         },
         timeout: 5_000,

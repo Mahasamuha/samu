@@ -52,6 +52,15 @@ export class KeyRing {
   }
 
   /**
+   * Re-encrypts a stored value under the current key, for master key rotation. Values already on the current
+   * key are re-encrypted too (with a fresh nonce), so callers choose which rows to pass.
+   * @throws Error as `decrypt` does.
+   */
+  reencrypt(sealed: Sealed, binding: Binding): Sealed {
+    return this.encrypt(this.decrypt(sealed, binding), binding);
+  }
+
+  /**
    * Decrypts a stored value with the key version it was sealed under.
    * @throws Error if the key version is unknown, or the binding, nonce or ciphertext don't match what was sealed.
    */

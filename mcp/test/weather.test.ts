@@ -82,10 +82,10 @@ interface Result {
   alerts: Summary[];
 }
 
-type Request = Parameters<typeof weather>[1];
+type Request = Parameters<typeof weather>[2];
 
 async function run(request: Request, config = testConfig()): Promise<Result> {
-  return (await weather(config, request)) as unknown as Result;
+  return (await weather(config, FAKE_KEY, request)) as unknown as Result;
 }
 
 function route(url: URL): unknown {
@@ -139,7 +139,7 @@ test("no alerts key when there are none; next_hour omitted without minutely data
       ? springfields
       : { ...forecast, alerts: undefined, minutely: undefined },
   );
-  const r = await weather(testConfig(), { place: "Springfield" });
+  const r = await weather(testConfig(), FAKE_KEY, { place: "Springfield" });
   assert.ok(!("alerts" in r));
   assert.ok(!("next_hour" in r));
 });
@@ -196,7 +196,9 @@ test("units change the labels", async () => {
 
 test("the API key goes in a header, not in any URL; units are requested", async () => {
   const calls = stubFetch(route);
-  await weather(testConfig({ weatherUnits: "si" }), { place: "Springfield" });
+  await weather(testConfig({ weatherUnits: "si" }), FAKE_KEY, {
+    place: "Springfield",
+  });
   const forecastCall = calls.find((c) =>
     c.url.hostname.includes("pirateweather"),
   );
@@ -228,7 +230,7 @@ for (const [name, args, message] of invalid) {
   test(`rejects ${name} before any network call`, async () => {
     const calls = stubFetch(route);
     await assert.rejects(
-      weather(testConfig(), { place: "Springfield", ...args }),
+      weather(testConfig(), FAKE_KEY, { place: "Springfield", ...args }),
       (e) => e instanceof WeatherError && message.test(e.message),
     );
     assert.equal(calls.length, 0);
@@ -238,7 +240,10 @@ for (const [name, args, message] of invalid) {
 test("rejects a past day", async () => {
   stubFetch(route);
   await assert.rejects(
-    weather(testConfig(), { place: "Springfield", day: "2026-10-31" }),
+    weather(testConfig(), FAKE_KEY, {
+      place: "Springfield",
+      day: "2026-10-31",
+    }),
     /not past weather/,
   );
 });
@@ -246,24 +251,30 @@ test("rejects a past day", async () => {
 test("rejects a day or range end beyond the forecast", async () => {
   stubFetch(route);
   await assert.rejects(
-    weather(testConfig(), { place: "Springfield", day: "2026-11-09" }),
+    weather(testConfig(), FAKE_KEY, {
+      place: "Springfield",
+      day: "2026-11-09",
+    }),
     /forecast only reaches Sunday, November 8/,
   );
   await assert.rejects(
-    weather(testConfig(), {
+    weather(testConfig(), FAKE_KEY, {
       place: "Springfield",
       day: "2026-11-07",
       endDay: "2026-11-10",
     }),
     /only reaches/,
   );
-  await weather(testConfig(), { place: "Springfield", day: "2026-11-08" });
+  await weather(testConfig(), FAKE_KEY, {
+    place: "Springfield",
+    day: "2026-11-08",
+  });
 });
 
 test("unknown place is a WeatherError", async () => {
   stubFetch((url) => (url.hostname.startsWith("geocoding") ? {} : forecast));
   await assert.rejects(
-    weather(testConfig(), { place: "Nowhereville" }),
+    weather(testConfig(), FAKE_KEY, { place: "Nowhereville" }),
     (e) =>
       e instanceof WeatherError &&
       /Couldn't find a place called Nowhereville/.test(e.message),
@@ -285,7 +296,7 @@ test("a qualifier picks the matching place, by name or state abbreviation", asyn
 test("a qualifier that matches nothing is not answered with the wrong place", async () => {
   stubFetch(route);
   await assert.rejects(
-    weather(testConfig(), { place: "Springfield, Texas" }),
+    weather(testConfig(), FAKE_KEY, { place: "Springfield, Texas" }),
     /Couldn't find a place/,
   );
 });
@@ -297,14 +308,14 @@ test("geocoding and forecast failures are WeatherErrors", async () => {
       : forecast,
   );
   await assert.rejects(
-    weather(testConfig(), { place: "Springfield" }),
+    weather(testConfig(), FAKE_KEY, { place: "Springfield" }),
     /Place lookup returned 500/,
   );
   stubFetch((url) =>
     url.hostname.startsWith("geocoding") ? springfields : new Error("boom"),
   );
   await assert.rejects(
-    weather(testConfig(), { place: "Springfield" }),
+    weather(testConfig(), FAKE_KEY, { place: "Springfield" }),
     (e) =>
       e instanceof WeatherError &&
       /Weather service unreachable/.test(e.message),

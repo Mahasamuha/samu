@@ -1,26 +1,26 @@
-import { ConfigError, integer, required } from "@samu/server-kit";
+import {
+  ConfigError,
+  integer,
+  required,
+  trimTrailingSlash,
+  url,
+} from "@samu/server-kit";
 
 export interface Config {
   /** Release version baked into the image; "dev" outside a CI build. */
   version: string;
   port: number;
-  braveApiKey: string;
+  /** Base URL of the accounts service, which hands out each person's provider keys and verifies nothing else here. */
+  accountsUrl: string;
+  /** Sent as `x-samu-service-token` to accounts; must equal accounts' ACCOUNTS_MCP_TOKEN. */
+  accountsMcpToken: string;
   /** Country code Brave ranks results for. */
   searchCountry: string;
   /** Budget for one search result's text; about 4 characters per token. */
   searchMaxChars: number;
   /** Pages per search result; each gets an equal share of the text budget. */
   searchMaxPages: number;
-  /** Pirate Weather key; without it the server offers no get_weather and the phone uses its own. */
-  pirateWeatherApiKey: string | undefined;
   weatherUnits: "us" | "si" | "ca" | "uk";
-  /** Plex server URL and token; without both, the server offers no music_find. */
-  plexUrl: string | undefined;
-  plexToken: string | undefined;
-  /** The name on the Plex server's certificate, when it differs from the host in plexUrl (a *.plex.direct name). */
-  plexTlsName: string | undefined;
-  /** Title of the Plex library section holding the music. */
-  plexMusicSection: string;
   maxBodyBytes: number;
 }
 
@@ -28,16 +28,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     version: env.SAMU_VERSION || "dev",
     port: integer(env, "PORT", 8080),
-    braveApiKey: required(env, "BRAVE_API_KEY"),
+    accountsUrl: trimTrailingSlash(url(env, "ACCOUNTS_URL")),
+    accountsMcpToken: required(env, "ACCOUNTS_MCP_TOKEN"),
     searchCountry: env.SEARCH_COUNTRY || "us",
     searchMaxChars: integer(env, "SEARCH_MAX_CHARS", 24_000),
     searchMaxPages: integer(env, "SEARCH_MAX_PAGES", 8),
-    pirateWeatherApiKey: env.PIRATE_WEATHER_API_KEY || undefined,
     weatherUnits: units(env, "WEATHER_UNITS", "us"),
-    plexUrl: env.PLEX_URL || undefined,
-    plexToken: env.PLEX_TOKEN || undefined,
-    plexTlsName: env.PLEX_TLS_NAME || undefined,
-    plexMusicSection: env.PLEX_MUSIC_SECTION || "Music",
     maxBodyBytes: integer(env, "MAX_BODY_BYTES", 64 * 1024),
   };
 }

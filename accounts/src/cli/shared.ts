@@ -61,6 +61,22 @@ export async function envOrPrompt(
   return answer;
 }
 
+/**
+ * Like `envOrPrompt` for a value that may be left out: returns the env value, else asks on the terminal (blank to
+ * skip), else undefined when there is no terminal.
+ */
+export async function optionalEnvOrPrompt(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  secret: boolean,
+): Promise<string | undefined> {
+  const fromEnv = env[name];
+  if (fromEnv) return fromEnv;
+  if (!process.stdin.isTTY) return undefined;
+  const answer = await ask(`${name} (blank to skip): `, secret);
+  return answer === "" ? undefined : answer;
+}
+
 async function ask(question: string, hidden: boolean): Promise<string> {
   const output = new Writable({
     write(chunk, _encoding, callback) {

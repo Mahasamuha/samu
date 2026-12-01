@@ -96,4 +96,19 @@ describe("KeyRing", () => {
     assert.equal(ring.encrypt(secret, binding).keyVersion, 2);
     assert.equal(ring.currentVersion, 2);
   });
+
+  test("reencrypt moves a value from the previous key to the current one, keeping the binding", () => {
+    const old = new KeyRing(key(1, 1));
+    const sealed = old.encrypt(secret, binding);
+    const ring = new KeyRing(key(2, 2), key(1, 1));
+    const moved = ring.reencrypt(sealed, binding);
+    assert.equal(moved.keyVersion, 2);
+    assert.notDeepEqual(moved.nonce, sealed.nonce);
+    assert.deepEqual(ring.decrypt(moved, binding), secret);
+    // Without the previous key the new ciphertext still opens: nothing depends on it any more.
+    assert.deepEqual(new KeyRing(key(2, 2)).decrypt(moved, binding), secret);
+    assert.throws(() =>
+      ring.reencrypt(sealed, { ...binding, connectorId: "plex" }),
+    );
+  });
 });

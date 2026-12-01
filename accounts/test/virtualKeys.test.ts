@@ -40,6 +40,8 @@ class FakeBifrost implements BifrostAdmin {
     return Promise.resolve();
   }
   createProviderKey = () => Promise.resolve();
+  updateProviderKey = () => Promise.resolve();
+  listProviderKeyIds = () => Promise.resolve([] as string[]);
   deleteProviderKey = () => Promise.resolve();
   getVirtualKey = () => Promise.reject(new Error("unused"));
   createVirtualKey(key: CreateVirtualKey) {

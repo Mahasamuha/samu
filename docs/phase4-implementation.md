@@ -1,6 +1,6 @@
 # Phase 4 implementation plan: principals, credentials, connectors
 
-Status: WP-K done 2026-11-30 (this file, `docs/phase4-plan.md`, `docs/phase4-api.md`, `docs/plan.md`, `CLAUDE.md`); WP-1, WP-2, V1 and V2 done 2026-11-30 (commits 4a11921, 2ec0077, 3acf092, a066585). WP-3 is next, after a review-fix round now in progress (hardening, a Bifrost filter proxy, a shared server package). Drafted 2026-10-31. Builds on phase 3.5 (`docs/phase3.5-plan.md`): MCP `buildServer(principal)` builds a per-principal `capability://index`; upstream connector capabilities (Constellation) come from the accounts catalog; the MCP server's stale-while-revalidate cache of upstream `tools/list` is keyed by principal + connector (definitions only, never tokens).
+Status: WP-K done 2026-11-30 (this file, `docs/phase4-plan.md`, `docs/phase4-api.md`, `docs/plan.md`, `CLAUDE.md`); WP-1, WP-2, V1 and V2 done 2026-11-30 (commits 4a11921, 2ec0077, 3acf092, a066585). The review-fix round (hardening, a Bifrost filter proxy, a shared server package) and WP-3 are done 2026-11-30 (WP-3 built, uncommitted at the time of writing; checked end to end on a scratch stack). WP-4 is next. Drafted 2026-10-31. Builds on phase 3.5 (`docs/phase3.5-plan.md`): MCP `buildServer(principal)` builds a per-principal `capability://index`; upstream connector capabilities (Constellation) come from the accounts catalog; the MCP server's stale-while-revalidate cache of upstream `tools/list` is keyed by principal + connector (definitions only, never tokens).
 
 ## Context
 
@@ -73,7 +73,7 @@ Each WP is one Sonnet task, one branch and PR, conventional-prefix commits, type
 - Gateway (`gateway/src/index.ts`, `config.ts`, `proxy.ts`): `/v1/responses` looks up VK via accounts with a 60 s in-memory cache keyed by sub, dropped on an upstream 401/403; no VK → 403 with `reason: "no_model_access"` (`docs/phase4-api.md` §1, §6). Add `reason` to the existing errors. Remove `UPSTREAM_VIRTUAL_KEY` (config, `gateway.env.example`, workflow smoke env). Add `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`.
 - Gateway body log and debug toggle: only for subjects in `LOG_BODY_SUBJECTS` (comma-separated; unset logs no bodies). Before the second person signs in.
 
-### WP-3 — API-key credentials (after WP-2)
+### WP-3 — API-key credentials (after WP-2) — done 2026-11-30
 - Accounts: `PUT /credentials/{connector}` (validate fields against catalog; encrypt; for `anthropic` also create/replace the Bifrost provider key and re-pin the owner's VK), `DELETE /credentials/{connector}`, `GET /connectors` (status per principal: `own`, `shared` + owner name, `available`, `needs_reconnect`, `unavailable`). Write-only: no route returns a secret. Log principal/connector/action only.
 - Internal token (`docs/phase4-api.md` §3.3): accounts generates Ed25519 keys in memory, rotates weekly (9-day validity), stores public keys (`SigningKeys`), mints via `POST /internal/token-exchange`, serves `GET /internal/signing-keys`, and verifies internal tokens on MCP routes; the gateway exchanges and caches per subject; MCP verifies internal tokens only (no user-token verifier copy in MCP).
 - Internal `POST /internal/resolve` (MCP token + internal token): request and response shapes per `docs/phase4-api.md` §3.2. Logs credential ID + principal per resolution.
@@ -81,6 +81,8 @@ Each WP is one Sonnet task, one branch and PR, conventional-prefix commits, type
 - MCP (`mcp/src/index.ts`, `config.ts`): verify the gateway's internal token (`docs/phase4-api.md` §3.3; add `jose`; the user-token `TokenVerifier` in `server-kit/` is not used here, only its error, config and HTTP helpers), `buildServer(principal)` calls resolve once per request and registers only tools whose connector resolved; `brave.ts`/`weather.ts`/`plex.ts` take the key/fields as a parameter instead of reading `config`. Gateway's `/mcp` route sends an internal token from accounts instead of the phone's.
 - Migration: `seed:owner` extension imports `BRAVE_API_KEY`, `PIRATE_WEATHER_API_KEY`, `PLEX_*` from env. Removing them from compose/`.env.example`/README is a **separate follow-up commit** after the deployed import is verified.
 - `keys:reencrypt` CLI: re-encrypts rows from the previous master key to the current one (`docs/phase4-api.md` §8). Small; needed before the first master-key rotation.
+
+As built: the env-key removal from compose, `.env.example` and the README went in with WP-3 (one deploy, no intermediate state); the seed has `--only connectors` for the rerun; the gateway answers any accounts 5xx, 401 or 403 on control routes as 503 `accounts_unavailable` (so accounts' 502 `bifrost_unavailable` reaches the phone as 503); MCP answers 503 `accounts_unavailable` when it can't resolve rather than an empty tool list. Bifrost findings: `docs/phase4-notes.md`, "V1 follow-up 2".
 
 ### WP-4 — Grants (after WP-3)
 - Accounts: `POST /grants` (owner + `api_key` credential only; schema has no FK path to OAuth rows), `DELETE /grants/{id}`, `GET /grants` (own grants + known principals). Wildcard grantee. Anthropic grants trigger VK re-pin (review item 4). Resolution order per phase4-plan §3 in one function used by both resolve and VK lookup.

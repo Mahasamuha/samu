@@ -58,7 +58,8 @@ const UNITS = {
 } as const;
 
 export async function weather(
-  config: Config,
+  config: Pick<Config, "weatherUnits">,
+  apiKey: string,
   request: WeatherRequest,
 ): Promise<Record<string, unknown>> {
   const day = request.day ? parseDate(request.day, "day") : undefined;
@@ -72,7 +73,7 @@ export async function weather(
     throw new WeatherError("end_day must come after day");
 
   const place = await geocode(request.place);
-  const forecast = await fetchForecast(config, place);
+  const forecast = await fetchForecast(config, apiKey, place);
   const zone = forecast.timezone;
   const units = UNITS[config.weatherUnits];
   const temp = (value: number | undefined) =>
@@ -282,7 +283,11 @@ const US_STATES: Record<string, string> = {
   wy: "wyoming",
 };
 
-async function fetchForecast(config: Config, place: Place): Promise<Forecast> {
+async function fetchForecast(
+  config: Pick<Config, "weatherUnits">,
+  apiKey: string,
+  place: Place,
+): Promise<Forecast> {
   // The key goes in a header, so it never appears in a URL (or a log of one); the path needs a placeholder.
   const url = new URL(
     `https://api.pirateweather.net/forecast/key/${place.latitude.toFixed(2)},${place.longitude.toFixed(2)}`,
@@ -291,7 +296,7 @@ async function fetchForecast(config: Config, place: Place): Promise<Forecast> {
   url.searchParams.set("extend", "hourly");
   return (await getJson(
     url,
-    { apikey: config.pirateWeatherApiKey ?? "" },
+    { apikey: apiKey },
     "Weather service",
   )) as Forecast;
 }

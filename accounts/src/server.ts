@@ -5,16 +5,20 @@ import {
   HttpError,
   log,
   matchRoute,
+  parseJsonObject,
   pathname as requestPath,
+  readBody,
   respondWithError,
   sendJson,
   type Identity,
 } from "@samu/server-kit";
-import { callerMayUse, identifyCaller, type Caller } from "./auth.js";
+import { callerMayUse, identifyCaller } from "./auth.js";
 import { BifrostError } from "./bifrost.js";
 import { CONNECTOR_ID_PATTERN } from "./catalog.js";
 import type { Config } from "./config.js";
+import type { CredentialService } from "./credentials.js";
 import type { Principal, PrincipalStore } from "./principals.js";
+import type { SigningKeyService } from "./signingKeys.js";
 import type { ProfileSubject } from "./userinfo.js";
 
 export interface Deps {
@@ -24,40 +28,165 @@ export interface Deps {
   verifier: {
     verify(authorization: string | undefined): Promise<Identity>;
   };
+  /** Verifies the internal token on the MCP caller's routes (docs/phase4-api.md §3.3). */
+  internalVerifier: {
+    verify(authorization: string | undefined): Promise<Identity>;
+  };
   principals: PrincipalStore;
   profiles: {
     refreshIfStale(principal: ProfileSubject, authorization: string): void;
   };
   virtualKeys: { lookup(principalId: string): Promise<string> };
+  credentials: Pick<
+    CredentialService,
+    "listConnectors" | "put" | "remove" | "resolve"
+  >;
+  signingKeys: Pick<SigningKeyService, "sign" | "publicKeys">;
 }
 
-/** What a route handler gets once the caller, the user's token and the principal have all been checked. */
-interface RouteContext {
-  caller: Caller;
+/** Largest request body: four 4096-character fields fit with room to spare. */
+const MAX_BODY_BYTES = 64 * 1024;
+
+/** What every route handler gets. */
+interface BaseContext {
+  params: Record<string, string>;
+  /** The parsed JSON object, for routes that declare `body: true`. */
+  body: unknown;
+}
+
+/** A route for the gateway: the user's JWT is verified and the principal created or touched. */
+interface UserContext extends BaseContext {
   principal: Principal;
   /** The user's own Authorization header, for handlers that pass it on. */
   authorization: string;
-  params: Record<string, string>;
 }
 
-export interface Route {
+/** A route for MCP: the principal comes from the internal token and must already exist. */
+interface InternalContext extends BaseContext {
+  principal: Principal;
+}
+
+/** Returned by a handler to answer 204 with no body. */
+export const NO_CONTENT = Symbol("no content");
+
+interface RouteBase {
   /** `METHOD path` with `{name}` for one path segment; the same form as CALLER_ROUTES in auth.ts. */
   key: string;
-  handle(context: RouteContext, deps: Deps): Promise<unknown>;
+  /** The route reads a JSON object body. */
+  body?: true;
 }
+
+export interface UserRoute extends RouteBase {
+  auth: "user";
+  handle(context: UserContext, deps: Deps): Promise<unknown>;
+}
+
+export interface InternalRoute extends RouteBase {
+  auth: "internal";
+  handle(context: InternalContext, deps: Deps): Promise<unknown>;
+}
+
+/** Needs only the service token. */
+export interface ServiceRoute extends RouteBase {
+  auth: "service";
+  handle(context: BaseContext, deps: Deps): Promise<unknown>;
+}
+
+export type Route = UserRoute | InternalRoute | ServiceRoute;
 
 /**
  * Routes implemented so far. The rest of docs/phase4-api.md §3 stays 404 until its work package ships, even
  * though auth.ts already lists the callers' permissions for it.
  */
-const ROUTES: readonly Route[] = [
+export const ROUTES: readonly Route[] = [
   {
     key: "GET /internal/virtual-key",
+    auth: "user",
     handle: async (context, deps) => ({
       virtualKey: await deps.virtualKeys.lookup(context.principal.id),
     }),
   },
+  {
+    key: "POST /internal/token-exchange",
+    auth: "user",
+    handle: async (context, deps) => {
+      const { token, expiresAt } = await deps.signingKeys.sign(
+        context.principal.subject,
+      );
+      return { token, expiresAt: expiresAt.toISOString() };
+    },
+  },
+  {
+    key: "GET /connectors",
+    auth: "user",
+    handle: async (context, deps) => ({
+      connectors: await deps.credentials.listConnectors(context.principal.id),
+    }),
+  },
+  {
+    key: "PUT /credentials/{connector}",
+    auth: "user",
+    body: true,
+    handle: (context, deps) =>
+      deps.credentials.put(
+        context.principal.id,
+        context.params.connector as string,
+        context.body,
+      ),
+  },
+  {
+    key: "DELETE /credentials/{connector}",
+    auth: "user",
+    handle: async (context, deps) => {
+      await deps.credentials.remove(
+        context.principal.id,
+        context.params.connector as string,
+      );
+      return NO_CONTENT;
+    },
+  },
+  {
+    key: "GET /internal/signing-keys",
+    auth: "service",
+    handle: async (_context, deps) => ({
+      keys: (await deps.signingKeys.publicKeys()).map((key) => ({
+        ...key.jwk,
+        kid: key.kid,
+        notBefore: key.notBefore.toISOString(),
+        expiresAt: key.expiresAt.toISOString(),
+      })),
+    }),
+  },
+  {
+    key: "POST /internal/resolve",
+    auth: "internal",
+    body: true,
+    handle: (context, deps) =>
+      deps.credentials.resolve(
+        context.principal.id,
+        requestedConnectors(context.body),
+      ),
+  },
+  {
+    key: "POST /internal/connections/{connector}/needs-reconnect",
+    auth: "internal",
+    // Connections are OAuth state, which arrives with the connect flow; an API key can't need reconnecting.
+    handle: () =>
+      Promise.reject(new HttpError(404, "No connection", {}, "no_credential")),
+  },
 ];
+
+/** The optional `connectors` list of a resolve request. */
+function requestedConnectors(body: unknown): string[] | undefined {
+  const { connectors } = body as { connectors?: unknown };
+  if (connectors === undefined) return undefined;
+  if (
+    !Array.isArray(connectors) ||
+    !connectors.every((id) => typeof id === "string")
+  )
+    throw new HttpError(400, "connectors must be a list of connector ids");
+  return connectors;
+}
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -113,23 +242,52 @@ export function createHandler(
         throw new HttpError(404, "Not found");
 
       const authorization = header(req, "authorization");
-      const identity = await deps.verifier.verify(authorization);
-      const principal = await deps.principals.upsertBySubject(identity.subject);
-      principalId = principal.id;
-      // `authorization` is defined here: verify() rejects a missing header.
-      deps.profiles.refreshIfStale(principal, authorization as string);
+      const { route } = match;
 
-      const body = await match.route.handle(
-        {
-          caller,
-          principal,
-          authorization: authorization as string,
-          params: match.params,
-        },
-        deps,
-      );
-      status = 200;
-      sendJson(res, status, body);
+      let principal: Principal | undefined;
+      if (route.auth === "user") {
+        const identity = await deps.verifier.verify(authorization);
+        principal = await deps.principals.upsertBySubject(identity.subject);
+        principalId = principal.id;
+        // `authorization` is defined here: verify() rejects a missing header.
+        deps.profiles.refreshIfStale(principal, authorization as string);
+      } else if (route.auth === "internal") {
+        const identity = await deps.internalVerifier.verify(authorization);
+        // Looked up, not created: the gateway's token exchange created the principal for this subject.
+        principal = await deps.principals.findBySubject(identity.subject);
+        if (!principal) throw new HttpError(401, "Invalid token");
+        principalId = principal.id;
+      }
+
+      const body = route.body
+        ? parseJsonObject(await readBody(req, MAX_BODY_BYTES))
+        : undefined;
+      const base = { params: match.params, body };
+      let result: unknown;
+      if (route.auth === "user")
+        result = await route.handle(
+          {
+            ...base,
+            principal: principal as Principal,
+            authorization: authorization as string,
+          },
+          deps,
+        );
+      else if (route.auth === "internal")
+        result = await route.handle(
+          { ...base, principal: principal as Principal },
+          deps,
+        );
+      else result = await route.handle(base, deps);
+
+      if (result === NO_CONTENT) {
+        status = 204;
+        res.writeHead(status, { "cache-control": "no-store" });
+        res.end();
+      } else {
+        status = 200;
+        sendJson(res, status, result);
+      }
     } catch (e) {
       status = respondWithError(
         res,

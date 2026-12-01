@@ -50,14 +50,15 @@ export class Accounts {
 
   /**
    * Applies pending migrations, retrying until they succeed. Returns immediately; progress is logged.
-   * A database that is down at startup therefore delays the schema, not the process.
+   * A database that is down at startup therefore delays the schema, not the process. `onMigrated` runs once they are applied.
    */
-  startMigrating(): void {
+  startMigrating(onMigrated?: () => void): void {
     const attempt = (): void => {
       migrate(this.db, { migrationsFolder: MIGRATIONS_FOLDER }).then(
         () => {
           this.migrated = true;
           log("migrated");
+          onMigrated?.();
         },
         (e: unknown) => {
           log("migrate_failed", {

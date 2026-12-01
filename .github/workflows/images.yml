@@ -79,7 +79,10 @@ jobs:
             # Repo root, so the image can include server-kit/, capabilities/ and skills/.
             context: .
             dockerfile: mcp/Dockerfile
-            smoke_env: -e BRAVE_API_KEY=smoke
+            # Placeholders only: no accounts runs here, and /healthz must answer without it.
+            smoke_env: >-
+              -e ACCOUNTS_URL=http://127.0.0.1:9
+              -e ACCOUNTS_MCP_TOKEN=smoke
           - name: accounts
             image: mahasamuha/samu-accounts
             context: .
