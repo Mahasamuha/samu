@@ -1,6 +1,6 @@
 # Phase 4 implementation plan: principals, credentials, connectors
 
-Status: WP-K done 2026-11-30 (this file, `docs/phase4-plan.md`, `docs/phase4-api.md`, `docs/plan.md`, `CLAUDE.md`); WP-1, WP-2, V1 and V2 done 2026-11-30 (commits 4a11921, 2ec0077, 3acf092, a066585). The review-fix round (hardening, a Bifrost filter proxy, a shared server package) and WP-3 are done 2026-11-30 (WP-3 built, uncommitted at the time of writing; checked end to end on a scratch stack). WP-4 is next. Drafted 2026-10-31. Builds on phase 3.5 (`docs/phase3.5-plan.md`): MCP `buildServer(principal)` builds a per-principal `capability://index`; upstream connector capabilities (Constellation) come from the accounts catalog; the MCP server's stale-while-revalidate cache of upstream `tools/list` is keyed by principal + connector (definitions only, never tokens).
+Status: WP-K done 2026-11-30 (this file, `docs/phase4-plan.md`, `docs/phase4-api.md`, `docs/plan.md`, `CLAUDE.md`); WP-1, WP-2, V1 and V2 done 2026-11-30 (commits 4a11921, 2ec0077, 3acf092, a066585). The review-fix round (hardening, a Bifrost filter proxy, a shared server package) and WP-3 are done 2026-11-30 (commit 35df508; checked end to end on a scratch stack). WP-4 and WP-5 are built 2026-11-30 (commits 2230318, 8dcfa5a); deploy and the on-device grant check are pending. WP-6 is next. Drafted 2026-10-31. Builds on phase 3.5 (`docs/phase3.5-plan.md`): MCP `buildServer(principal)` builds a per-principal `capability://index`; upstream connector capabilities (Constellation) come from the accounts catalog; the MCP server's stale-while-revalidate cache of upstream `tools/list` is keyed by principal + connector (definitions only, never tokens).
 
 ## Context
 
@@ -84,10 +84,12 @@ Each WP is one Sonnet task, one branch and PR, conventional-prefix commits, type
 
 As built: the env-key removal from compose, `.env.example` and the README went in with WP-3 (one deploy, no intermediate state); the seed has `--only connectors` for the rerun; the gateway answers any accounts 5xx, 401 or 403 on control routes as 503 `accounts_unavailable` (so accounts' 502 `bifrost_unavailable` reaches the phone as 503); MCP answers 503 `accounts_unavailable` when it can't resolve rather than an empty tool list. Bifrost findings: `docs/phase4-notes.md`, "V1 follow-up 2".
 
-### WP-4 — Grants (after WP-3)
+### WP-4 — Grants (after WP-3) — built 2026-11-30, deploy pending
 - Accounts: `POST /grants` (owner + `api_key` credential only; schema has no FK path to OAuth rows), `DELETE /grants/{id}`, `GET /grants` (own grants + known principals). Wildcard grantee. Anthropic grants trigger VK re-pin (review item 4). Resolution order per phase4-plan §3 in one function used by both resolve and VK lookup.
 
-### WP-5 — App: connections + grants screens (after WP-K contract; finishes after WP-4 deploy)
+As built: a Bifrost failure while re-pinning an `anthropic` grant leaves the grant change in place and answers 502 (503 at the phone), as credential writes do; the grantee's VK is corrected on their next lookup. A retry then gets 409 `grant_exists` or 404. The grant id is validated as a UUID at the gateway, so a malformed id never reaches accounts.
+
+### WP-5 — App: connections + grants screens (after WP-K contract; finishes after WP-4 deploy) — built 2026-11-30, on-device check pending
 - New `app/.../accounts/AccountsClient.kt` (HttpURLConnection + `org.json`, like `remote/McpClient.kt`; bearer from `AuthManager.freshAccessToken()`, gateway from the `AssistantApp.gateways` function, as `McpClient` does).
 - `AuthManager`: request `profile` alongside `openid offline_access` (V2); each person signs in again once.
 - `ConnectionsScreen.kt` composable reached from `MainActivity`'s setup screen: row per connector with status; write-only paste fields (multi-field for Plex); "shared by <name>" + act-as-owner warning; grant screen with principal picker, the warning inside the confirm dialog.

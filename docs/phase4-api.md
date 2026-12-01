@@ -132,7 +132,7 @@ Removes the principal's own API key (and its grants, by cascade) or OAuth connec
 
 Request: `{ "connector": "brave", "grantee": "<principal id>" }`, or `"grantee": "everyone"` for a wildcard.
 
-- No own credential for the connector: 404 `no_credential`. Not an API-key connector: 409 `not_shareable`. Grantee unknown or the caller: 400 `invalid_grantee`. Already granted: 409 `grant_exists`.
+- No own credential for the connector: 404 `no_credential`. Not an API-key connector: 409 `not_shareable`. Grantee unknown or the caller: 400 `invalid_grantee`. Already granted: 409 `grant_exists`. `connector` or `grantee` missing or not a string: 400 `invalid_body`.
 - `anthropic`: affected VKs are re-pinned before responding.
 - Response 201: the grant, in the `GET /grants` shape.
 
