@@ -14,7 +14,7 @@ import {
   type GrantCandidate,
   type Resolution,
 } from "./resolution.js";
-import { ANTHROPIC } from "./virtualKeys.js";
+import { ANTHROPIC, repinOrThrow } from "./virtualKeys.js";
 
 /** A credential that could serve a principal: their own, or one granted to them (`grant` set). */
 export interface CredentialRow {
@@ -204,7 +204,8 @@ export class CredentialService {
       },
     );
     log("credential_set", { principalId, connector: connector.id });
-    if (saved.affected.length > 0) await this.repin(saved.affected);
+    if (saved.affected.length > 0)
+      await repinOrThrow(this.deps.virtualKeys, saved.affected);
     return {
       connector: connector.id,
       status: "own",
@@ -241,7 +242,7 @@ export class CredentialService {
     if (connector.id !== ANTHROPIC) return;
 
     try {
-      await this.repin(removed.affected);
+      await repinOrThrow(this.deps.virtualKeys, removed.affected);
       if (removed.providerKeyId)
         await this.deps.bifrost.deleteProviderKey(removed.providerKeyId);
     } catch (e) {
@@ -310,66 +311,116 @@ export class CredentialService {
     principalId: string,
     apiKey: string,
   ): Promise<{ updatedAt: Date; affected: string[] }> {
-    const existing = await tx.getApiKeyCredential(principalId, ANTHROPIC);
-    const models = this.deps.allowedModels;
-    let createdKeyId: string | undefined;
+    const ensured = await ensureAnthropicProviderKey(
+      tx,
+      this.deps.bifrost,
+      this.deps.allowedModels,
+      principalId,
+      apiKey,
+      "replace",
+    );
     try {
-      let saved = await tx.saveApiKeyCredential(
-        principalId,
-        ANTHROPIC,
-        { apiKey },
-        existing?.bifrostProviderKeyId ?? null,
-      );
-      if (existing?.bifrostProviderKeyId) {
-        // Replaced in place: virtual keys pinned to it stay pinned (docs/phase4-notes.md, V1 follow-up 2).
-        await this.deps.bifrost.updateProviderKey({
-          id: existing.bifrostProviderKeyId,
-          name: existing.bifrostProviderKeyId,
-          value: apiKey,
-          models,
-        });
-      } else {
-        const providerKeyId = `anthropic-${saved.id}`;
-        await this.deps.bifrost.createProviderKey({
-          id: providerKeyId,
-          name: providerKeyId,
-          value: apiKey,
-          models,
-        });
-        createdKeyId = providerKeyId;
-        saved = await tx.saveApiKeyCredential(
-          principalId,
-          ANTHROPIC,
-          { apiKey },
-          providerKeyId,
-        );
-      }
       return {
-        updatedAt: saved.updatedAt,
-        affected: await tx.affectedPrincipalIds(saved.id),
+        // "replace" always writes the row.
+        updatedAt: ensured.updatedAt as Date,
+        affected: await tx.affectedPrincipalIds(ensured.credentialId),
       };
     } catch (e) {
       // The transaction rolls the rows back; a key created in Bifrost for this attempt would be left behind.
-      if (createdKeyId)
-        await this.deps.bifrost.deleteProviderKey(createdKeyId).catch(() => {});
+      if (ensured.createdKeyId)
+        await this.deps.bifrost
+          .deleteProviderKey(ensured.createdKeyId)
+          .catch(() => {});
       throw e;
     }
   }
+}
 
-  /** Re-pins after the credential change has committed (each principal's lock is taken separately). */
-  private async repin(principalIds: readonly string[]): Promise<void> {
-    try {
-      await this.deps.virtualKeys.repin(principalIds);
-    } catch {
-      // repin logs each failing principal; the caller learns only that Bifrost didn't take the change.
-      log("repin_incomplete", { count: principalIds.length });
-      throw new HttpError(
-        502,
-        "Model gateway unavailable",
-        {},
-        "bifrost_unavailable",
-      );
+/** What `ensureAnthropicProviderKey` leaves behind. */
+export interface EnsuredProviderKey {
+  credentialId: string;
+  providerKeyId: string;
+  /** Set only when this call created the provider key, so a caller that fails later can delete it again. */
+  createdKeyId: string | undefined;
+  /** When the credential row was written; undefined when `existing: "keep"` reused a key and wrote nothing. */
+  updatedAt: Date | undefined;
+}
+
+/**
+ * Stores the principal's `anthropic` credential and makes sure Bifrost holds its key, inside the caller's
+ * transaction. The credential row is written first (it supplies the id the provider key is named after), then
+ * the Bifrost key is created, then the row gets the key's id; a Bifrost failure here deletes any key this call
+ * made, and the caller's rollback takes the rows.
+ * @param existing What to do when the credential already has a provider key. `"replace"` stores the new value and
+ *   updates the Bifrost key in place, so virtual keys pinned to it stay pinned (docs/phase4-notes.md, V1
+ *   follow-up 2). `"keep"` (the seed's rerun) changes nothing and reports the existing key.
+ */
+export async function ensureAnthropicProviderKey(
+  tx: Pick<CredentialTx, "getApiKeyCredential" | "saveApiKeyCredential">,
+  bifrost: Pick<
+    BifrostAdmin,
+    "createProviderKey" | "updateProviderKey" | "deleteProviderKey"
+  >,
+  models: string[],
+  principalId: string,
+  apiKey: string,
+  existing: "replace" | "keep",
+): Promise<EnsuredProviderKey> {
+  const current = await tx.getApiKeyCredential(principalId, ANTHROPIC);
+  if (current?.bifrostProviderKeyId && existing === "keep")
+    return {
+      credentialId: current.id,
+      providerKeyId: current.bifrostProviderKeyId,
+      createdKeyId: undefined,
+      updatedAt: undefined,
+    };
+
+  let createdKeyId: string | undefined;
+  try {
+    let saved = await tx.saveApiKeyCredential(
+      principalId,
+      ANTHROPIC,
+      { apiKey },
+      current?.bifrostProviderKeyId ?? null,
+    );
+    if (current?.bifrostProviderKeyId) {
+      await bifrost.updateProviderKey({
+        id: current.bifrostProviderKeyId,
+        name: current.bifrostProviderKeyId,
+        value: apiKey,
+        models,
+      });
+      return {
+        credentialId: saved.id,
+        providerKeyId: current.bifrostProviderKeyId,
+        createdKeyId,
+        updatedAt: saved.updatedAt,
+      };
     }
+    const providerKeyId = `anthropic-${saved.id}`;
+    await bifrost.createProviderKey({
+      id: providerKeyId,
+      name: providerKeyId,
+      value: apiKey,
+      models,
+    });
+    createdKeyId = providerKeyId;
+    saved = await tx.saveApiKeyCredential(
+      principalId,
+      ANTHROPIC,
+      { apiKey },
+      providerKeyId,
+    );
+    return {
+      credentialId: saved.id,
+      providerKeyId,
+      createdKeyId,
+      updatedAt: saved.updatedAt,
+    };
+  } catch (e) {
+    if (createdKeyId)
+      await bifrost.deleteProviderKey(createdKeyId).catch(() => {});
+    throw e;
   }
 }
 

@@ -1,23 +1,13 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { HttpError } from "@samu/server-kit";
-import type {
-  BifrostAdmin,
-  CreateVirtualKey,
-  UpdateVirtualKey,
-} from "../src/bifrost.js";
-import {
-  CredentialService,
-  type CredentialRow,
-  type CredentialStore,
-  type CredentialTx,
-} from "../src/credentials.js";
+import { captureLogs } from "@samu/server-kit/testing";
+import { CredentialService } from "../src/credentials.js";
 import {
   GrantService,
   type GrantRecord,
   type GrantStore,
   type GrantTx,
-  type PrincipalSummary,
 } from "../src/grants.js";
 import {
   resolveCredential,
@@ -30,6 +20,7 @@ import {
   type ProvisioningTx,
   type StoredVirtualKey,
 } from "../src/virtualKeys.js";
+import { FakeBifrost, FakeCredentialStore, type StoredGrant } from "./fakes.js";
 
 const ME = "00000000-0000-4000-8000-000000000001";
 const OTHER = "00000000-0000-4000-8000-000000000002";
@@ -37,64 +28,22 @@ const THIRD = "00000000-0000-4000-8000-000000000003";
 const UNKNOWN = "00000000-0000-4000-8000-0000000000ff";
 const SECRET = "sk-test-secret-value-9876";
 
-interface Credential {
-  id: string;
-  ownerId: string;
-  connectorId: string;
-  providerKeyId: string | null;
-  fields: Record<string, string>;
-}
-interface Grant {
-  id: string;
-  credentialId: string;
-  granteeId: string | null;
-  createdAt: Date;
-}
-
 /**
  * One in-memory database behind every store interface the services use, so a grant made through GrantService is
  * seen by CredentialService (statuses, resolve) and VirtualKeyService (pins) exactly as it would be in Postgres.
  */
-class World implements GrantStore, CredentialStore, ProvisioningStore {
-  principals: PrincipalSummary[] = [
-    { id: ME, displayName: "Me" },
-    { id: OTHER, displayName: "Other Person" },
-    { id: THIRD, displayName: null },
-  ];
-  credentials: Credential[] = [];
-  grants: Grant[] = [];
+class World
+  extends FakeCredentialStore
+  implements GrantStore, GrantTx, ProvisioningStore, ProvisioningTx
+{
   keys = new Map<string, StoredVirtualKey>();
-  private clock = 0;
 
-  /** Adds a credential for the owner, as a credential write would. */
-  addCredential(ownerId: string, connectorId: string): string {
-    const id = `cred-${this.credentials.length + 1}`;
-    this.credentials.push({
-      id,
-      ownerId,
-      connectorId,
-      providerKeyId: connectorId === "anthropic" ? `pk-${id}` : null,
-      fields: { apiKey: SECRET },
-    });
-    return id;
-  }
-  /** Adds a grant directly, with a creation time that increases with each call. */
-  addGrant(credentialId: string, granteeId: string | null): string {
-    const id = `grant-${this.grants.length + 1}`;
-    this.grants.push({
-      id,
-      credentialId,
-      granteeId,
-      createdAt: new Date(Date.UTC(2026, 10, 1, 0, 0, ++this.clock)),
-    });
-    return id;
-  }
-
-  withPrincipalLock<T>(
-    _principalId: string,
-    fn: (tx: GrantTx & CredentialTx & ProvisioningTx) => Promise<T>,
-  ): Promise<T> {
-    return fn(this.tx);
+  constructor() {
+    super([
+      { id: ME, displayName: "Me" },
+      { id: OTHER, displayName: "Other Person" },
+      { id: THIRD, displayName: null },
+    ]);
   }
 
   listGrants(ownerId: string): Promise<GrantRecord[]> {
@@ -119,182 +68,84 @@ class World implements GrantStore, CredentialStore, ProvisioningStore {
     return Promise.resolve(this.principals.filter((p) => p.id !== excludeId));
   }
 
-  candidates(principalId: string, connectorIds?: readonly string[]) {
-    const wanted = (c: Credential) =>
-      !connectorIds || connectorIds.includes(c.connectorId);
-    const row = (c: Credential): CredentialRow => ({
-      connectorId: c.connectorId,
-      credentialId: c.id,
-      ownerId: c.ownerId,
-      ownerDisplayName:
-        this.principals.find((p) => p.id === c.ownerId)?.displayName ?? null,
-      bifrostProviderKeyId: c.providerKeyId,
-      updatedAt: new Date("2026-12-01T00:00:00Z"),
-    });
-    const own = this.credentials
-      .filter((c) => c.ownerId === principalId && wanted(c))
-      .map(row);
-    const granted = this.grants
-      .filter((g) => g.granteeId === principalId || g.granteeId === null)
-      .flatMap((g) => {
-        const c = this.credentials.find((c) => c.id === g.credentialId);
-        return c && wanted(c)
-          ? [
-              {
-                ...row(c),
-                grant: {
-                  id: g.id,
-                  granteeId: g.granteeId,
-                  createdAt: g.createdAt,
-                },
-              },
-            ]
-          : [];
-      });
-    return Promise.resolve([...own, ...granted]);
+  getPrincipal(id: string) {
+    return Promise.resolve(this.principals.find((p) => p.id === id));
   }
-  readFields(items: ReadonlyArray<{ credentialId: string }>) {
+  grantExists(credentialId: string, granteeId: string | null) {
     return Promise.resolve(
-      new Map(
-        items.flatMap(({ credentialId }) => {
-          const c = this.credentials.find((c) => c.id === credentialId);
-          return c ? [[c.id, { ...c.fields }] as const] : [];
-        }),
+      this.grants.some(
+        (g) => g.credentialId === credentialId && g.granteeId === granteeId,
       ),
     );
   }
-
-  /** The transaction: the three `Tx` interfaces over the same data. */
-  private readonly tx: GrantTx & CredentialTx & ProvisioningTx = {
-    getApiKeyCredential: (principalId, connectorId) => {
-      const c = this.credentials.find(
-        (c) => c.ownerId === principalId && c.connectorId === connectorId,
-      );
-      return Promise.resolve(
-        c && { id: c.id, bifrostProviderKeyId: c.providerKeyId },
-      );
-    },
-    saveApiKeyCredential: () => Promise.reject(new Error("unused")),
-    deleteApiKeyCredential: (principalId, connectorId) => {
-      const gone = this.credentials.find(
-        (c) => c.ownerId === principalId && c.connectorId === connectorId,
-      );
-      this.credentials = this.credentials.filter((c) => c !== gone);
-      // The schema cascades grants with their credential.
-      this.grants = this.grants.filter((g) => g.credentialId !== gone?.id);
-      return Promise.resolve();
-    },
-    getPrincipal: (id) =>
-      Promise.resolve(this.principals.find((p) => p.id === id)),
-    grantExists: (credentialId, granteeId) =>
-      Promise.resolve(
-        this.grants.some(
-          (g) => g.credentialId === credentialId && g.granteeId === granteeId,
-        ),
-      ),
-    insertGrant: (credentialId, granteeId) => {
-      const id = this.addGrant(credentialId, granteeId);
-      const grant = this.grants.find((g) => g.id === id) as Grant;
-      return Promise.resolve({ id, createdAt: grant.createdAt });
-    },
-    getOwnedGrant: (ownerId, grantId) => {
-      const grant = this.grants.find((g) => g.id === grantId);
-      const credential = this.credentials.find(
-        (c) => c.id === grant?.credentialId,
-      );
-      return Promise.resolve(
-        grant && credential?.ownerId === ownerId
-          ? {
-              id: grant.id,
-              credentialId: grant.credentialId,
-              connectorId: credential.connectorId,
-            }
-          : undefined,
-      );
-    },
-    deleteGrant: (grantId) => {
-      this.grants = this.grants.filter((g) => g.id !== grantId);
-      return Promise.resolve();
-    },
-    affectedPrincipalIds: (credentialId) => {
-      const credential = this.credentials.find((c) => c.id === credentialId);
-      if (!credential) return Promise.resolve([]);
-      const granted = this.grants.filter(
-        (g) => g.credentialId === credentialId,
-      );
-      if (granted.some((g) => g.granteeId === null))
-        return Promise.resolve(this.principals.map((p) => p.id));
-      return Promise.resolve([
-        ...new Set([
-          credential.ownerId,
-          ...granted.map((g) => g.granteeId as string),
-        ]),
-      ]);
-    },
-    // The same resolution function the real store uses.
-    resolveCredential: (principalId, connectorId) => {
-      const own = this.credentials.find(
-        (c) => c.ownerId === principalId && c.connectorId === connectorId,
-      );
-      const candidates = this.grants.flatMap((g): GrantCandidate[] => {
-        const c = this.credentials.find((c) => c.id === g.credentialId);
-        return c?.connectorId === connectorId &&
-          (g.granteeId === principalId || g.granteeId === null)
-          ? [
-              {
-                grantId: g.id,
-                granteeId: g.granteeId,
-                createdAt: g.createdAt,
-                credentialId: c.id,
-                ownerId: c.ownerId,
-                bifrostProviderKeyId: c.providerKeyId,
-              },
-            ]
-          : [];
-      });
-      return Promise.resolve<Resolution | undefined>(
-        resolveCredential(
-          own && {
-            credentialId: own.id,
-            ownerId: own.ownerId,
-            bifrostProviderKeyId: own.providerKeyId,
-          },
-          candidates,
-        ),
-      );
-    },
-    getVirtualKey: (principalId) => {
-      const key = this.keys.get(principalId);
-      return Promise.resolve(key && { ...key });
-    },
-    saveVirtualKey: (principalId, key) => {
-      this.keys.set(principalId, { ...key });
-      return Promise.resolve();
-    },
-    setPinned: (principalId, pinned) => {
-      const key = this.keys.get(principalId);
-      if (key) key.pinnedProviderKeyId = pinned;
-      return Promise.resolve();
-    },
-  };
-}
-
-class FakeBifrost implements BifrostAdmin {
-  updates: Array<{ id: string; update: UpdateVirtualKey }> = [];
-  failUpdates = false;
-  createProviderKey = () => Promise.resolve();
-  updateProviderKey = () => Promise.resolve();
-  listProviderKeyIds = () => Promise.resolve([] as string[]);
-  deleteProviderKey = () => Promise.resolve();
-  getVirtualKey = () => Promise.reject(new Error("unused"));
-  findVirtualKeysByName = () => Promise.resolve([]);
-  deleteVirtualKey = () => Promise.resolve();
-  createVirtualKey(_key: CreateVirtualKey) {
-    return Promise.reject(new Error("unused"));
+  insertGrant(credentialId: string, granteeId: string | null) {
+    const id = this.addGrant(credentialId, granteeId);
+    const grant = this.grants.find((g) => g.id === id) as StoredGrant;
+    return Promise.resolve({ id, createdAt: grant.createdAt });
   }
-  updateVirtualKey(id: string, update: UpdateVirtualKey) {
-    if (this.failUpdates) return Promise.reject(new Error("bifrost down"));
-    this.updates.push({ id, update });
+  getOwnedGrant(ownerId: string, grantId: string) {
+    const grant = this.grants.find((g) => g.id === grantId);
+    const credential = this.credentials.find(
+      (c) => c.id === grant?.credentialId,
+    );
+    return Promise.resolve(
+      grant && credential?.ownerId === ownerId
+        ? {
+            id: grant.id,
+            credentialId: grant.credentialId,
+            connectorId: credential.connectorId,
+          }
+        : undefined,
+    );
+  }
+  deleteGrant(grantId: string) {
+    this.grants = this.grants.filter((g) => g.id !== grantId);
+    return Promise.resolve();
+  }
+
+  // The same resolution function the real store uses.
+  resolveCredential(principalId: string, connectorId: string) {
+    const own = this.credentials.find(
+      (c) => c.ownerId === principalId && c.connectorId === connectorId,
+    );
+    const candidates = this.grants.flatMap((g): GrantCandidate[] => {
+      const c = this.credentials.find((c) => c.id === g.credentialId);
+      return c?.connectorId === connectorId &&
+        (g.granteeId === principalId || g.granteeId === null)
+        ? [
+            {
+              grantId: g.id,
+              granteeId: g.granteeId,
+              createdAt: g.createdAt,
+              credentialId: c.id,
+              ownerId: c.ownerId,
+              bifrostProviderKeyId: c.providerKeyId,
+            },
+          ]
+        : [];
+    });
+    return Promise.resolve<Resolution | undefined>(
+      resolveCredential(
+        own && {
+          credentialId: own.id,
+          ownerId: own.ownerId,
+          bifrostProviderKeyId: own.providerKeyId,
+        },
+        candidates,
+      ),
+    );
+  }
+  getVirtualKey(principalId: string) {
+    const key = this.keys.get(principalId);
+    return Promise.resolve(key && { ...key });
+  }
+  saveVirtualKey(principalId: string, key: StoredVirtualKey) {
+    this.keys.set(principalId, { ...key });
+    return Promise.resolve();
+  }
+  setPinned(principalId: string, pinned: string | null) {
+    const key = this.keys.get(principalId);
+    if (key) key.pinnedProviderKeyId = pinned;
     return Promise.resolve();
   }
 }
@@ -346,15 +197,14 @@ async function failure(promise: Promise<unknown>): Promise<HttpError> {
 
 let logs: string[];
 beforeEach(() => {
-  logs = [];
-  mock.method(console, "log", (line: string) => void logs.push(line));
+  logs = captureLogs();
 });
 afterEach(() => mock.restoreAll());
 
 describe("GrantService.create", () => {
   test("grants to a principal and answers in the GET shape", async () => {
     const { world, grants } = setup();
-    world.addCredential(ME, "brave");
+    world.addCredential(ME, "brave", { apiKey: SECRET });
     const view = await grants.create(ME, {
       connector: "brave",
       grantee: OTHER,
@@ -370,7 +220,7 @@ describe("GrantService.create", () => {
 
   test("grants to everyone", async () => {
     const { world, grants } = setup();
-    world.addCredential(ME, "brave");
+    world.addCredential(ME, "brave", { apiKey: SECRET });
     const view = await grants.create(ME, {
       connector: "brave",
       grantee: "everyone",
@@ -401,13 +251,13 @@ describe("GrantService.create", () => {
     assert.equal(await reason("nope", UNKNOWN), "unknown_connector");
     assert.equal(await reason("constellation", UNKNOWN), "not_shareable");
     assert.equal(await reason("brave", UNKNOWN), "no_credential");
-    world.addCredential(ME, "brave");
+    world.addCredential(ME, "brave", { apiKey: SECRET });
     assert.equal(await reason("brave", UNKNOWN), "invalid_grantee");
   });
 
   test("a grantee that is unknown, the caller, or not a uuid is 400 invalid_grantee", async () => {
     const { world, grants } = setup();
-    world.addCredential(ME, "brave");
+    world.addCredential(ME, "brave", { apiKey: SECRET });
     for (const grantee of [
       UNKNOWN,
       ME,
@@ -427,7 +277,7 @@ describe("GrantService.create", () => {
 
   test("a second identical grant is 409 grant_exists, for a principal and for everyone", async () => {
     const { world, grants } = setup();
-    world.addCredential(ME, "brave");
+    world.addCredential(ME, "brave", { apiKey: SECRET });
     for (const grantee of [OTHER, "everyone"]) {
       await grants.create(ME, { connector: "brave", grantee });
       assert.equal(
@@ -441,7 +291,7 @@ describe("GrantService.create", () => {
 
   test("someone else's credential doesn't count as the caller's own", async () => {
     const { world, grants } = setup();
-    world.addCredential(OTHER, "brave");
+    world.addCredential(OTHER, "brave", { apiKey: SECRET });
     assert.equal(
       (await failure(grants.create(ME, { connector: "brave", grantee: THIRD })))
         .reason,
@@ -451,7 +301,7 @@ describe("GrantService.create", () => {
 
   test("a non-Anthropic grant touches no virtual key", async () => {
     const { world, grants, repinned, bifrost } = setup();
-    world.addCredential(ME, "brave");
+    world.addCredential(ME, "brave", { apiKey: SECRET });
     await grants.create(ME, { connector: "brave", grantee: "everyone" });
     assert.deepEqual(repinned, []);
     assert.deepEqual(bifrost.updates, []);
@@ -459,7 +309,7 @@ describe("GrantService.create", () => {
 
   test("logs principal, connector and grant id, never a value", async () => {
     const { world, grants } = setup();
-    world.addCredential(ME, "brave");
+    world.addCredential(ME, "brave", { apiKey: SECRET });
     await grants.create(ME, { connector: "brave", grantee: OTHER });
     const output = logs.join("\n");
     assert.match(output, /grant_created/);
@@ -471,7 +321,7 @@ describe("GrantService.create", () => {
 describe("GrantService.create for anthropic", () => {
   test("re-pins the grantee's virtual key to the owner's provider key", async () => {
     const { world, grants, repinned, bifrost, giveKey } = setup();
-    world.addCredential(ME, "anthropic");
+    world.addCredential(ME, "anthropic", { apiKey: SECRET });
     giveKey(OTHER, null);
     await grants.create(ME, { connector: "anthropic", grantee: OTHER });
     assert.deepEqual(repinned, [[ME, OTHER].sort()]);
@@ -490,15 +340,15 @@ describe("GrantService.create for anthropic", () => {
 
   test("a wildcard grant re-pins every principal", async () => {
     const { world, grants, repinned } = setup();
-    world.addCredential(ME, "anthropic");
+    world.addCredential(ME, "anthropic", { apiKey: SECRET });
     await grants.create(ME, { connector: "anthropic", grantee: "everyone" });
     assert.deepEqual(repinned, [[ME, OTHER, THIRD].sort()]);
   });
 
   test("a grantee with their own key keeps it", async () => {
     const { world, grants, bifrost, giveKey } = setup();
-    world.addCredential(ME, "anthropic");
-    world.addCredential(OTHER, "anthropic");
+    world.addCredential(ME, "anthropic", { apiKey: SECRET });
+    world.addCredential(OTHER, "anthropic", { apiKey: SECRET });
     giveKey(OTHER, "pk-cred-2");
     await grants.create(ME, { connector: "anthropic", grantee: OTHER });
     assert.deepEqual(bifrost.updates, []);
@@ -507,7 +357,7 @@ describe("GrantService.create for anthropic", () => {
 
   test("a failed re-pin is 502 bifrost_unavailable and the grant stays", async () => {
     const { world, grants, bifrost, giveKey } = setup();
-    world.addCredential(ME, "anthropic");
+    world.addCredential(ME, "anthropic", { apiKey: SECRET });
     giveKey(OTHER, null);
     bifrost.failUpdates = true;
     const e = await failure(
@@ -522,7 +372,7 @@ describe("GrantService.create for anthropic", () => {
 describe("GrantService.revoke", () => {
   test("removes the grant; the grantee's connector is available again", async () => {
     const { world, grants, credentials } = setup();
-    const credential = world.addCredential(ME, "brave");
+    const credential = world.addCredential(ME, "brave", { apiKey: SECRET });
     const grantId = world.addGrant(credential, OTHER);
     await grants.revoke(ME, grantId);
     assert.deepEqual(world.grants, []);
@@ -535,7 +385,7 @@ describe("GrantService.revoke", () => {
 
   test("a missing grant, someone else's grant and a grant made to the caller are all the same 404", async () => {
     const { world, grants } = setup();
-    const credential = world.addCredential(OTHER, "brave");
+    const credential = world.addCredential(OTHER, "brave", { apiKey: SECRET });
     const madeToMe = world.addGrant(credential, ME);
     const errors = await Promise.all(
       ["nonexistent", madeToMe].map((id) => failure(grants.revoke(ME, id))),
@@ -550,7 +400,7 @@ describe("GrantService.revoke", () => {
 
   test("anthropic: the grantee's virtual key is deactivated, not deleted", async () => {
     const { world, grants, bifrost, giveKey } = setup();
-    const credential = world.addCredential(ME, "anthropic");
+    const credential = world.addCredential(ME, "anthropic", { apiKey: SECRET });
     const grantId = world.addGrant(credential, OTHER);
     giveKey(OTHER, "pk-cred-1");
     await grants.revoke(ME, grantId);
@@ -562,7 +412,7 @@ describe("GrantService.revoke", () => {
 
   test("anthropic: revoking one grant leaves a wildcard serving the grantee", async () => {
     const { world, grants, bifrost, giveKey } = setup();
-    const credential = world.addCredential(ME, "anthropic");
+    const credential = world.addCredential(ME, "anthropic", { apiKey: SECRET });
     const explicit = world.addGrant(credential, OTHER);
     world.addGrant(credential, null);
     giveKey(OTHER, "pk-cred-1");
@@ -573,7 +423,7 @@ describe("GrantService.revoke", () => {
 
   test("anthropic: a failed re-pin is 502 and the grant is gone", async () => {
     const { world, grants, bifrost, giveKey } = setup();
-    const credential = world.addCredential(ME, "anthropic");
+    const credential = world.addCredential(ME, "anthropic", { apiKey: SECRET });
     const grantId = world.addGrant(credential, OTHER);
     giveKey(OTHER, "pk-cred-1");
     bifrost.failUpdates = true;
@@ -588,8 +438,10 @@ describe("GrantService.revoke", () => {
 describe("GrantService.list", () => {
   test("lists grants on the caller's own credentials only, never those made to the caller", async () => {
     const { world, grants } = setup();
-    const mine = world.addCredential(ME, "brave");
-    const theirs = world.addCredential(OTHER, "pirate_weather");
+    const mine = world.addCredential(ME, "brave", { apiKey: SECRET });
+    const theirs = world.addCredential(OTHER, "pirate_weather", {
+      apiKey: SECRET,
+    });
     world.addGrant(mine, OTHER);
     world.addGrant(mine, null);
     world.addGrant(theirs, ME);
@@ -627,7 +479,7 @@ describe("GrantService.list", () => {
   test("a grantee's cleaned name appears in grants too", async () => {
     const { world, grants } = setup();
     world.principals[1] = { id: OTHER, displayName: "Eve‮" };
-    world.addGrant(world.addCredential(ME, "brave"), OTHER);
+    world.addGrant(world.addCredential(ME, "brave", { apiKey: SECRET }), OTHER);
     const { grants: listed } = await grants.list(ME);
     assert.deepEqual(listed[0]?.grantee, { id: OTHER, displayName: "Eve" });
   });
@@ -636,7 +488,7 @@ describe("GrantService.list", () => {
 describe("grants and resolution", () => {
   test("a grant shows as shared in the grantee's connectors, with the owner's name", async () => {
     const { world, grants, credentials } = setup();
-    world.addCredential(ME, "brave");
+    world.addCredential(ME, "brave", { apiKey: SECRET });
     await grants.create(ME, { connector: "brave", grantee: OTHER });
     const statusOf = async (who: string) =>
       (await credentials.listConnectors(who)).find((c) => c.id === "brave");
@@ -648,7 +500,7 @@ describe("grants and resolution", () => {
 
   test("POST /internal/resolve serves the granted credential, and stops after revoke", async () => {
     const { world, grants, credentials } = setup();
-    world.addCredential(ME, "brave");
+    world.addCredential(ME, "brave", { apiKey: SECRET });
     const { id } = await grants.create(ME, {
       connector: "brave",
       grantee: OTHER,
@@ -665,8 +517,8 @@ describe("grants and resolution", () => {
 
   test("an explicit grant beats an older wildcard; among explicit grants the oldest wins", async () => {
     const { world, credentials } = setup();
-    const wildcard = world.addCredential(ME, "brave");
-    const explicit = world.addCredential(THIRD, "brave");
+    const wildcard = world.addCredential(ME, "brave", { apiKey: SECRET });
+    const explicit = world.addCredential(THIRD, "brave", { apiKey: SECRET });
     world.addGrant(wildcard, null);
     world.addGrant(explicit, OTHER);
     const sourceCred = async () =>
@@ -677,8 +529,8 @@ describe("grants and resolution", () => {
 
   test("among explicit grants from different owners, the oldest wins", async () => {
     const { world, credentials } = setup();
-    const older = world.addCredential(THIRD, "brave");
-    const newer = world.addCredential(ME, "brave");
+    const older = world.addCredential(THIRD, "brave", { apiKey: SECRET });
+    const newer = world.addCredential(ME, "brave", { apiKey: SECRET });
     world.addGrant(older, OTHER);
     world.addGrant(newer, OTHER);
     assert.equal(
@@ -690,8 +542,8 @@ describe("grants and resolution", () => {
 
   test("an own credential beats any grant", async () => {
     const { world, credentials } = setup();
-    const theirs = world.addCredential(ME, "brave");
-    const own = world.addCredential(OTHER, "brave");
+    const theirs = world.addCredential(ME, "brave", { apiKey: SECRET });
+    const own = world.addCredential(OTHER, "brave", { apiKey: SECRET });
     world.addGrant(theirs, OTHER);
     assert.equal(
       (await credentials.resolve(OTHER, ["brave"])).resolved.brave
@@ -702,7 +554,7 @@ describe("grants and resolution", () => {
 
   test("deleting the credential removes its grants", async () => {
     const { world, grants, credentials } = setup();
-    world.addCredential(ME, "brave");
+    world.addCredential(ME, "brave", { apiKey: SECRET });
     await grants.create(ME, { connector: "brave", grantee: OTHER });
     await credentials.remove(ME, "brave");
     assert.deepEqual(world.grants, []);

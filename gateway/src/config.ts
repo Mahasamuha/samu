@@ -27,7 +27,7 @@ export interface Config {
   rateLimit: {
     perMinute: number;
     burst: number;
-    /** The second, stricter limiter for credential writes (docs/phase4-api.md §2). */
+    /** The second, stricter limiter for credential and grant writes (docs/phase4-api.md §2). */
     writePerMinute: number;
     writeBurst: number;
   };

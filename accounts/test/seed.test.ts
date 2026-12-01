@@ -41,7 +41,7 @@ function setup(
           bifrostProviderKeyId: credential.providerKeyId,
         },
       ),
-    upsertApiKeyCredential: (
+    saveApiKeyCredential: (
       _p: string,
       _c: string,
       fields: Record<string, string>,
@@ -49,7 +49,7 @@ function setup(
     ) => {
       writes.push(`credential ${providerKeyId ?? "none"}`);
       credential = { id: credential?.id ?? "cred-id", fields, providerKeyId };
-      return Promise.resolve(credential.id);
+      return Promise.resolve({ id: credential.id, updatedAt: new Date() });
     },
     saveVirtualKey: (_p: string, key: StoredVirtualKey) => {
       writes.push("virtual key");
@@ -87,9 +87,12 @@ function setup(
   return { deps, writes, keys, created, updates, credential: () => credential };
 }
 
+/** A well-formed Anthropic key distinguished by its label. */
+const anthropicKey = (label: string) => `sk-ant-${label}-0123456789abcdefghij`;
+
 const input = {
   subject: "sub-1",
-  anthropicApiKey: "sk-ant-x",
+  anthropicApiKey: anthropicKey("x"),
   virtualKeyId: "vk-phone",
   virtualKeyValue: "sk-bf-existing",
 };
@@ -108,12 +111,12 @@ describe("seedOwner", () => {
       {
         id: "anthropic-cred-id",
         name: "anthropic-cred-id",
-        value: "sk-ant-x",
+        value: anthropicKey("x"),
         models: ["model-a"],
       },
     ]);
     assert.equal(credential()?.providerKeyId, "anthropic-cred-id");
-    assert.deepEqual(credential()?.fields, { apiKey: "sk-ant-x" });
+    assert.deepEqual(credential()?.fields, { apiKey: anthropicKey("x") });
     assert.deepEqual(updates, [
       {
         id: "vk-phone",
@@ -145,7 +148,7 @@ describe("seedOwner", () => {
     await seedOwner(deps, input);
     const again = await seedOwner(deps, {
       ...input,
-      anthropicApiKey: "sk-ant-changed",
+      anthropicApiKey: anthropicKey("changed"),
     });
     assert.equal(again.reused, true);
     assert.equal(created.length, 1, "no second provider key");
@@ -168,5 +171,16 @@ describe("seedOwner", () => {
       writes.includes("bifrost delete anthropic-cred-id"),
       "the provider key created for this run is removed again",
     );
+  });
+
+  test("an env reference or a malformed key is refused before anything is written", async () => {
+    const { deps, writes } = setup();
+    for (const bad of ["env.ANTHROPIC_API_KEY", "sk-ant-short", "not-a-key"]) {
+      await assert.rejects(
+        seedOwner(deps, { ...input, anthropicApiKey: bad }),
+        (e) => e instanceof Error && !e.message.includes(bad),
+      );
+    }
+    assert.deepEqual(writes, []);
   });
 });

@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
+import { SERVICE_TOKEN_HEADER } from "@samu/server-kit";
 import {
   jwksServer,
   listen,
@@ -445,10 +446,7 @@ describe("gateway", () => {
       assert.equal(asked?.method, "GET");
       assert.equal(asked?.url, "/internal/virtual-key");
       assert.equal(asked?.headers.authorization, `Bearer ${token}`);
-      assert.equal(
-        asked?.headers["x-samu-service-token"],
-        "gateway-token-test",
-      );
+      assert.equal(asked?.headers[SERVICE_TOKEN_HEADER], "gateway-token-test");
 
       const other = await signToken(key, { sub: "someone-else" });
       await post(
@@ -563,10 +561,7 @@ describe("gateway", () => {
       const asked = exchanges(gw)[0];
       assert.equal(asked?.method, "POST");
       assert.equal(asked?.headers.authorization, `Bearer ${token}`);
-      assert.equal(
-        asked?.headers["x-samu-service-token"],
-        "gateway-token-test",
-      );
+      assert.equal(asked?.headers[SERVICE_TOKEN_HEADER], "gateway-token-test");
 
       const other = await signToken(key, { sub: "someone-else" });
       await post(
@@ -709,7 +704,7 @@ describe("gateway", () => {
       assert.equal(seen?.method, "GET");
       assert.equal(seen?.url, "/connectors");
       assert.equal(seen?.headers.authorization, `Bearer ${token}`);
-      assert.equal(seen?.headers["x-samu-service-token"], "gateway-token-test");
+      assert.equal(seen?.headers[SERVICE_TOKEN_HEADER], "gateway-token-test");
     });
 
     test("PUT forwards the JSON body and returns accounts' status answer", async () => {
@@ -813,10 +808,7 @@ describe("gateway", () => {
         assert.equal(seen?.method, "GET");
         assert.equal(seen?.url, "/grants");
         assert.equal(seen?.headers.authorization, `Bearer ${token}`);
-        assert.equal(
-          seen?.headers["x-samu-service-token"],
-          "gateway-token-test",
-        );
+        assert.equal(seen?.headers[SERVICE_TOKEN_HEADER], "gateway-token-test");
       });
 
       test("POST /grants forwards the body and relays a 201", async () => {
@@ -1029,7 +1021,9 @@ describe("gateway", () => {
       for (const status of [401, 403]) {
         const up = await recordingUpstream(
           (_req, res) =>
-            void res.writeHead(status).end(`bad key sk-ant-secret-123`),
+            void res
+              .writeHead(status)
+              .end(`bad key sk-ant-secret-123 token eyJhbGci.eyJzdWIi.c2ln`),
         );
         const gw = await gateway({ UPSTREAM_URL: up.server.url });
         const res = await post(gw, "/v1/responses");
@@ -1043,6 +1037,11 @@ describe("gateway", () => {
           "keys echoed by upstream are redacted in the log",
         );
         assert.match(gw.output(), /sk-<redacted>/);
+        assert.ok(
+          !gw.output().includes("eyJhbGci"),
+          "tokens echoed by upstream are redacted in the log",
+        );
+        assert.match(gw.output(), /<jwt-redacted>/);
       }
     });
 

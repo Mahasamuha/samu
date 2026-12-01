@@ -1,4 +1,9 @@
-import { matchRoute, type KeyedRoute } from "@samu/server-kit";
+import {
+  CONNECTOR_ID_PATTERN,
+  matchRoute,
+  UUID_PATTERN,
+  type KeyedRoute,
+} from "@samu/server-kit";
 
 /** Where a route goes: Bifrost (through the filter), the MCP server, or the accounts service. */
 export type RouteTarget = "llm" | "mcp" | "accounts";
@@ -27,8 +32,8 @@ export const ROUTES: readonly GatewayRoute[] = [
 
 /** Path parameters are validated before anything is forwarded (docs/phase4-api.md §1). */
 const PARAM_PATTERNS: Record<string, RegExp> = {
-  connector: /^[a-z][a-z0-9_]{0,31}$/,
-  grantId: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  connector: CONNECTOR_ID_PATTERN,
+  grantId: UUID_PATTERN,
 };
 
 /** The route for a request, matched on the raw request target's path; undefined for anything unlisted. */

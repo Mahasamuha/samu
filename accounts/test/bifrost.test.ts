@@ -294,6 +294,49 @@ describe("BifrostClient", () => {
     );
   });
 
+  test("a JSON error body is redacted field by field: every value field, any sk- key or token in a string", async () => {
+    const jwt = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl";
+    const body = JSON.stringify({
+      error: { message: `rejected ${jwt} and sk-ant-secret-123` },
+      keys: [{ id: "k", value: "plain-secret-without-prefix" }],
+      value: "another-secret",
+    });
+    const { bifrost } = client(() => new Response(body, { status: 400 }));
+    await assert.rejects(
+      bifrost.updateVirtualKey("vk", { isActive: true }),
+      (e) => {
+        assert.ok(e instanceof BifrostError);
+        for (const leaked of [
+          "eyJhbGci",
+          "secret-123",
+          "plain-secret",
+          "another-secret",
+        ])
+          assert.ok(!e.message.includes(leaked), leaked);
+        assert.match(e.message, /<redacted>/);
+        return true;
+      },
+    );
+  });
+
+  test("a body that is not JSON falls back to patterns over the text", async () => {
+    const jwt = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl";
+    const { bifrost } = client(
+      () =>
+        new Response(`<html>${jwt} sk-bf-zzz "value": "hidden"</html>`, {
+          status: 502,
+        }),
+    );
+    await assert.rejects(
+      bifrost.deleteVirtualKey("vk"),
+      (e) =>
+        e instanceof BifrostError &&
+        !e.message.includes("eyJhbGci") &&
+        !e.message.includes("sk-bf-zzz") &&
+        !e.message.includes("hidden"),
+    );
+  });
+
   test("network failures are typed errors without a status", async () => {
     const { bifrost } = client(() => {
       throw new TypeError("fetch failed http://bifrost.invalid:8080");

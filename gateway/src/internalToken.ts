@@ -1,5 +1,5 @@
-import { log } from "@samu/server-kit";
-import { accountsUnavailable, type AccountsClient } from "./accountsClient.js";
+import { accountsUnavailable, log } from "@samu/server-kit";
+import type { AccountsClient } from "./accountsClient.js";
 
 interface Entry {
   token: string;

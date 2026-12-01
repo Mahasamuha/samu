@@ -1,9 +1,8 @@
-import { log } from "@samu/server-kit";
+import { log, UUID_PATTERN } from "@samu/server-kit";
 import type { BifrostAdmin } from "./bifrost.js";
 
 /** Provider keys accounts creates are named `anthropic-<credential id>`; nothing else is ever touched. */
-const OWNED_KEY =
-  /^anthropic-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const OWNED_KEY = new RegExp(`^anthropic-${UUID_PATTERN.source.slice(1, -1)}$`);
 
 /** What the sweep reads from the database. */
 export interface ProviderKeyStore {
@@ -19,7 +18,9 @@ export interface ProviderKeySweepDeps {
   virtualKeys: { repin(principalIds: readonly string[]): Promise<void> };
   /**
    * How long a key must stay unknown to the database before it is deleted. A credential write creates the Bifrost
-   * key before its transaction commits, so a key seen at that moment is not an orphan. Default 5 s.
+   * key before its transaction commits, so a key seen at that moment is not an orphan. The wait must outlast the
+   * longest such transaction: a write's Bifrost calls (10 s timeout each, a few of them) plus the time it
+   * may queue for the principal's lock. Default 30 s.
    */
   settleMs?: number;
 }
@@ -44,7 +45,7 @@ export class ProviderKeySweep {
     if (suspects.length === 0) return 0;
 
     await new Promise((resolve) =>
-      setTimeout(resolve, this.deps.settleMs ?? 5_000),
+      setTimeout(resolve, this.deps.settleMs ?? 30_000),
     );
     const stillKnown = await store.knownProviderKeyIds();
     let deleted = 0;

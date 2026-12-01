@@ -509,22 +509,6 @@ class DrizzleTx implements SeedTx, CredentialTx, GrantTx {
     return row;
   }
 
-  async upsertApiKeyCredential(
-    principalId: string,
-    connectorId: string,
-    fields: Record<string, string>,
-    bifrostProviderKeyId: string | null,
-  ): Promise<string> {
-    return (
-      await this.saveApiKeyCredential(
-        principalId,
-        connectorId,
-        fields,
-        bifrostProviderKeyId,
-      )
-    ).id;
-  }
-
   async saveApiKeyCredential(
     principalId: string,
     connectorId: string,

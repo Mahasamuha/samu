@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { HttpError } from "@samu/server-kit";
+import { HttpError, SERVICE_TOKEN_HEADER } from "@samu/server-kit";
+import { captureLogs } from "@samu/server-kit/testing";
 import { AccountsCredentials } from "../src/credentials.js";
 
 const SECRET = "provider-key-do-not-log";
 let logs: string[];
 beforeEach(() => {
-  logs = [];
-  mock.method(console, "log", (line: string) => void logs.push(line));
+  logs = captureLogs();
 });
 afterEach(() => mock.restoreAll());
 
@@ -54,7 +54,7 @@ describe("AccountsCredentials", () => {
     assert.equal(calls[0]?.init.method, "POST");
     assert.deepEqual(calls[0]?.init.headers, {
       "content-type": "application/json",
-      "x-samu-service-token": "service-token",
+      [SERVICE_TOKEN_HEADER]: "service-token",
       authorization: "Bearer internal",
     });
     assert.equal(calls[0]?.init.body, '{"connectors":["brave"]}');

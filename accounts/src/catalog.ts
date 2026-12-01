@@ -1,3 +1,4 @@
+import { BlockList, isIP } from "node:net";
 import { HttpError } from "@samu/server-kit";
 
 /** One input of an `api_key` connector. Every field is write-only: it is never echoed back. */
@@ -32,9 +33,6 @@ export interface Connector {
   target: "llm" | "mcp";
   auth: Auth;
 }
-
-/** Ids match this everywhere they appear: catalog, routes, database (docs/phase4-api.md §1). */
-export const CONNECTOR_ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 
 const apiKeyField: Field = {
   name: "apiKey",
@@ -173,9 +171,71 @@ export function validateFields(
       throw invalidFields(
         `Field ${field.name} is longer than ${MAX_FIELD_LENGTH} characters`,
       );
+    validateValue(connector, field, trimmed);
     fields[field.name] = trimmed;
   }
   return fields;
+}
+
+/** An Anthropic key is stored as a literal; `sk-ant-` followed by at least 20 key characters. */
+const ANTHROPIC_KEY = /^sk-ant-[A-Za-z0-9_-]{20,}$/;
+
+/**
+ * Checks on one trimmed, non-empty value. No value may be an `env.` reference: Bifrost's admin API resolves a
+ * provider key value of `env.<NAME>` from its own environment, which would let a caller read Bifrost's secrets.
+ * Messages name the field, never the value.
+ */
+function validateValue(
+  connector: Connector,
+  field: Field,
+  value: string,
+): void {
+  if (/^env\./i.test(value))
+    throw invalidFields(`Field ${field.name} must be a literal value`);
+  if (connector.id === "anthropic" && field.name === "apiKey") {
+    if (!ANTHROPIC_KEY.test(value))
+      throw invalidFields(`Field ${field.name} is not an Anthropic API key`);
+  }
+  if (connector.id === "plex" && field.name === "url" && !isPlexUrl(value))
+    throw invalidFields(
+      `Field ${field.name} must be the https address of your Plex server`,
+    );
+}
+
+/** Addresses a Plex URL may not point at: this machine and link-local ones (cloud metadata lives there). */
+const FORBIDDEN_ADDRESSES = new BlockList();
+FORBIDDEN_ADDRESSES.addSubnet("0.0.0.0", 8, "ipv4");
+FORBIDDEN_ADDRESSES.addSubnet("127.0.0.0", 8, "ipv4");
+FORBIDDEN_ADDRESSES.addSubnet("169.254.0.0", 16, "ipv4");
+FORBIDDEN_ADDRESSES.addAddress("::", "ipv6");
+FORBIDDEN_ADDRESSES.addAddress("::1", "ipv6");
+FORBIDDEN_ADDRESSES.addSubnet("fe80::", 10, "ipv6");
+
+/**
+ * Whether `value` is a URL the MCP service may fetch for Plex: https, a bare origin (no credentials, query,
+ * fragment or path), and not loopback, link-local or unspecified. Private LAN addresses are allowed, since the
+ * person's server is usually on one. A host name is not resolved, so one that points at a forbidden address
+ * gets through; this check narrows the SSRF surface, it doesn't close it.
+ */
+function isPlexUrl(value: string): boolean {
+  if (/[?#]/.test(value)) return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || url.username || url.password) return false;
+  if (url.pathname !== "/" && url.pathname !== "") return false;
+  // `hostname` is bracketed for IPv6 and already normalized for numeric IPv4 forms (`0x7f.1` -> `127.0.0.1`).
+  const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (host === "") return false;
+  if (host === "localhost" || host.endsWith(".localhost")) return false;
+  const family = isIP(host);
+  return (
+    family === 0 ||
+    !FORBIDDEN_ADDRESSES.check(host, family === 4 ? "ipv4" : "ipv6")
+  );
 }
 
 function invalidFields(message: string): HttpError {

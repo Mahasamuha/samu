@@ -1,59 +1,22 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import type {
-  BifrostAdmin,
-  CreateVirtualKey,
-  UpdateVirtualKey,
-} from "../src/bifrost.js";
 import { HttpError } from "@samu/server-kit";
 import type { Resolution } from "../src/resolution.js";
 import {
+  bifrostUnavailable,
+  repinOrThrow,
   VirtualKeyService,
   type ProvisioningStore,
   type ProvisioningTx,
   type StoredVirtualKey,
 } from "../src/virtualKeys.js";
+import { FakeBifrost } from "./fakes.js";
 
 const defaults = {
   defaultBudgetUsd: 25,
   defaultBudgetReset: "1M",
   allowedModels: ["model-a"],
 };
-
-class FakeBifrost implements BifrostAdmin {
-  created: CreateVirtualKey[] = [];
-  updates: Array<{ id: string; update: UpdateVirtualKey }> = [];
-  failUpdates = false;
-  /** Virtual keys that already exist in Bifrost, by id. */
-  existing = new Map<string, string>();
-  deleted: string[] = [];
-  findVirtualKeysByName(name: string) {
-    return Promise.resolve(
-      [...this.existing]
-        .filter(([, n]) => n === name)
-        .map(([id]) => ({ id, name })),
-    );
-  }
-  deleteVirtualKey(id: string) {
-    this.deleted.push(id);
-    this.existing.delete(id);
-    return Promise.resolve();
-  }
-  createProviderKey = () => Promise.resolve();
-  updateProviderKey = () => Promise.resolve();
-  listProviderKeyIds = () => Promise.resolve([] as string[]);
-  deleteProviderKey = () => Promise.resolve();
-  getVirtualKey = () => Promise.reject(new Error("unused"));
-  createVirtualKey(key: CreateVirtualKey) {
-    this.created.push(key);
-    return Promise.resolve({ id: "bf-vk-1", value: "sk-bf-generated" });
-  }
-  updateVirtualKey(id: string, update: UpdateVirtualKey) {
-    if (this.failUpdates) return Promise.reject(new Error("bifrost down"));
-    this.updates.push({ id, update });
-    return Promise.resolve();
-  }
-}
 
 /** In-memory store. Locks are recorded and held, so tests can see two requests for one principal serialize. */
 class FakeStore implements ProvisioningStore, ProvisioningTx {
@@ -346,5 +309,39 @@ describe("VirtualKeyService.repin", () => {
     await assert.rejects(service.repin(["a", "b"]), AggregateError);
     assert.equal(store.keys.get("b")?.pinnedProviderKeyId, "pk-new");
     assert.equal(store.keys.get("a")?.pinnedProviderKeyId, "pk-old");
+  });
+});
+
+describe("repinOrThrow", () => {
+  test("passes the ids on and returns when the re-pin succeeds", async () => {
+    const seen: string[][] = [];
+    await repinOrThrow(
+      {
+        repin: (ids) => {
+          seen.push([...ids]);
+          return Promise.resolve();
+        },
+      },
+      ["a", "b"],
+    );
+    assert.deepEqual(seen, [["a", "b"]]);
+  });
+
+  test("any failure is 502 bifrost_unavailable that doesn't carry the cause", async () => {
+    await assert.rejects(
+      repinOrThrow(
+        { repin: () => Promise.reject(new AggregateError([], "secret cause")) },
+        ["a"],
+      ),
+      (e) =>
+        e instanceof HttpError &&
+        e.status === 502 &&
+        e.reason === "bifrost_unavailable" &&
+        !e.message.includes("secret"),
+    );
+  });
+
+  test("bifrostUnavailable is the same 502", () => {
+    assert.equal(bifrostUnavailable().reason, "bifrost_unavailable");
   });
 });

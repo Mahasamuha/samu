@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { HttpError } from "@samu/server-kit";
+import { CONNECTOR_ID_PATTERN, HttpError } from "@samu/server-kit";
 import {
   CATALOG,
-  CONNECTOR_ID_PATTERN,
   getConnector,
   isShareable,
   validateFields,
@@ -167,5 +166,104 @@ describe("validateFields", () => {
     invalid(brave, "apiKey");
     invalid(brave, ["apiKey"]);
     invalid(brave, undefined);
+  });
+
+  test("no value may be an env reference, whatever the connector or the case", () => {
+    for (const value of ["env.ANTHROPIC_API_KEY", "ENV.X", " Env.Y "]) {
+      const message = invalid(brave, { apiKey: value }).message;
+      assert.match(message, /apiKey/);
+      assert.ok(!message.includes(value.trim()));
+    }
+    invalid(plex, { token: "env.PLEX", url: "https://plex.example.invalid" });
+    assert.deepEqual(validateFields(brave, { apiKey: "environment-key" }), {
+      apiKey: "environment-key",
+    });
+  });
+
+  describe("the anthropic key", () => {
+    const anthropic = getConnector("anthropic") as Connector;
+    const good = `sk-ant-${"a1_-".repeat(6)}`;
+
+    test("a literal sk-ant- key is accepted", () => {
+      assert.deepEqual(validateFields(anthropic, { apiKey: ` ${good} ` }), {
+        apiKey: good,
+      });
+    });
+
+    test("anything else is refused without echoing it", () => {
+      for (const value of [
+        "env.ANTHROPIC_API_KEY",
+        "sk-ant-short",
+        "sk-bf-0123456789abcdef0123456789",
+        `sk-ant-${"a".repeat(30)} extra`,
+        `sk-ant-${"a".repeat(30)}!`,
+        "not-a-key-at-all-0123456789",
+      ]) {
+        const message = invalid(anthropic, { apiKey: value }).message;
+        assert.match(message, /apiKey/);
+        assert.ok(!message.includes(value));
+      }
+    });
+  });
+
+  describe("the plex url", () => {
+    const withUrl = (url: unknown) => ({ token: "t", url });
+
+    test("a plain https origin is accepted, with or without a port or trailing slash, on a LAN address too", () => {
+      for (const url of [
+        "https://plex.example.invalid",
+        "https://plex.example.invalid:32400",
+        "https://plex.example.invalid:32400/",
+        "https://192.168.1.20:32400",
+        "https://10.0.0.5",
+        "https://172.16.0.9:32400",
+        "https://[fd00::5]:32400",
+      ])
+        assert.equal(validateFields(plex, withUrl(url)).url, url, url);
+    });
+
+    test("anything else is refused without echoing it", () => {
+      for (const url of [
+        "http://plex.example.invalid",
+        "ftp://plex.example.invalid",
+        "plex.example.invalid",
+        "https://",
+        "https://user:pass@plex.example.invalid",
+        "https://user@plex.example.invalid",
+        "https://plex.example.invalid/library",
+        "https://plex.example.invalid/?x=1",
+        "https://plex.example.invalid?",
+        "https://plex.example.invalid/#frag",
+        "https://localhost",
+        "https://LOCALHOST:32400",
+        "https://localhost.",
+        "https://foo.localhost",
+        "https://127.0.0.1",
+        "https://127.8.9.10:32400",
+        "https://2130706433",
+        "https://0x7f.1",
+        "https://[::1]",
+        "https://[::ffff:127.0.0.1]",
+        "https://169.254.169.254",
+        "https://[fe80::1]",
+        "https://[febf::1]",
+        "https://0.0.0.0",
+        "https://[::]",
+      ]) {
+        const message = invalid(plex, withUrl(url)).message;
+        assert.match(message, /url/, url);
+        assert.ok(!message.includes(url), url);
+      }
+    });
+
+    test("an address just outside the forbidden ranges is allowed", () => {
+      for (const url of [
+        "https://126.255.255.255",
+        "https://169.253.0.1",
+        "https://169.255.0.1",
+        "https://[fec0::1]",
+      ])
+        validateFields(plex, withUrl(url));
+    });
   });
 });

@@ -12,10 +12,10 @@ import {
   createHandlers,
   type Principal,
 } from "../src/server.js";
+import { silenceLogs } from "@samu/server-kit/testing";
 import {
   ALL_KEYS,
   fakeCredentials,
-  silenceLogs,
   stubFetch,
   testConfig,
   type FakeCredentials,
@@ -125,7 +125,7 @@ test("music_find needs both the Plex URL and token", async () => {
   assert.ok((await toolNames({ plex: ALL_KEYS.plex! })).includes("music_find"));
 });
 
-test("tool annotations: remote reads are read-only, music is not open-world", async () => {
+test("tool annotations: remote reads are read-only, all three are open-world", async () => {
   const client = await connect();
   const byName = new Map(
     (await client.listTools()).tools.map((t) => [t.name, t.annotations]),
@@ -138,9 +138,10 @@ test("tool annotations: remote reads are read-only, music is not open-world", as
     readOnlyHint: true,
     openWorldHint: true,
   });
+  // Titles come from the person's server, but the phone treats them as outside content.
   assert.deepEqual(byName.get("music_find"), {
     readOnlyHint: true,
-    openWorldHint: false,
+    openWorldHint: true,
   });
 });
 
@@ -371,6 +372,36 @@ test("tools/list and resources/read resolve every connector, passing the caller'
   ]);
 });
 
+test("initialize, ping and notifications resolve nothing", async () => {
+  credentials.requests.length = 0;
+  const init = await rpc(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "t", version: "0" },
+      },
+    }),
+  );
+  assert.equal(init.status, 200);
+  assert.ok(
+    ((await init.json()) as { result?: { capabilities?: { tools?: object } } })
+      .result?.capabilities?.tools,
+  );
+  const ping = await rpc(
+    JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+  );
+  assert.equal(ping.status, 200);
+  const note = await rpc(
+    JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+  );
+  assert.equal(note.status, 202);
+  assert.deepEqual(credentials.requests, []);
+});
+
 test("a tools/call resolves only the called tool's connector and runs with that key", async () => {
   const calls = stubFetch(() => ({ grounding: { generic: [] } }));
   credentials.requests.length = 0;
@@ -452,6 +483,12 @@ test("accounts failing is a 503 accounts_unavailable, not an empty tool list", a
 
 test("connectorsFor picks the connector of a tools/call and nothing for an unknown tool", () => {
   assert.equal(connectorsFor({ method: "tools/list" }), undefined);
+  assert.equal(
+    connectorsFor({ method: "resources/read", params: { uri: "x" } }),
+    undefined,
+  );
+  for (const method of ["initialize", "ping", "notifications/initialized"])
+    assert.deepEqual(connectorsFor({ method }), []);
   assert.equal(connectorsFor([{ method: "tools/call" }]), undefined);
   assert.deepEqual(
     connectorsFor({ method: "tools/call", params: { name: "get_weather" } }),

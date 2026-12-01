@@ -59,11 +59,6 @@ export function stubFetch(route: (url: URL) => Reply): FetchCall[] {
   return calls;
 }
 
-/** Silences the server's JSON log lines for the current test. */
-export function silenceLogs(): void {
-  mock.method(console, "log", () => undefined);
-}
-
 /** Credentials by connector id, as accounts would resolve them for the caller under test. */
 export type FakeCredentials = Record<string, ApiKeyCredential>;
 

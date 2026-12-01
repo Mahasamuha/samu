@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { SignJWT } from "jose";
+import { SERVICE_TOKEN_HEADER } from "../src/accounts.js";
 import { HttpError } from "../src/errors.js";
 import {
   InternalTokenVerifier,
@@ -189,8 +190,8 @@ describe("RemoteKeySource", () => {
         : Promise.resolve(next);
     }) as unknown as typeof fetch;
     const source = new RemoteKeySource({
-      url: "http://accounts.invalid/internal/signing-keys",
-      headers: { "x-samu-service-token": "t" },
+      baseUrl: "http://accounts.invalid",
+      serviceToken: "t",
       fetchFn,
       now: () => clock,
     });
@@ -216,7 +217,11 @@ describe("RemoteKeySource", () => {
     assert.equal((await source.find("k1"))?.kid, "k1");
     assert.equal((await source.find("k1"))?.kid, "k1");
     assert.equal(calls.length, 1);
-    assert.deepEqual(calls[0]?.headers, { "x-samu-service-token": "t" });
+    assert.equal(
+      calls[0]?.url,
+      "http://accounts.invalid/internal/signing-keys",
+    );
+    assert.deepEqual(calls[0]?.headers, { [SERVICE_TOKEN_HEADER]: "t" });
     advance(5 * 60_000 + 1);
     await source.find("k1");
     assert.equal(calls.length, 2);

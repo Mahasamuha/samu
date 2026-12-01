@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { HttpError } from "@samu/server-kit";
+import { HttpError, SERVICE_TOKEN_HEADER } from "@samu/server-kit";
 import { listen, type LocalServer } from "@samu/server-kit/testing";
 import { CALLER_ROUTES } from "../src/auth.js";
 import { BifrostError } from "../src/bifrost.js";
@@ -53,7 +53,7 @@ describe("server", () => {
       headers: {
         ...(init.token === null
           ? {}
-          : { "x-samu-service-token": init.token ?? GATEWAY }),
+          : { [SERVICE_TOKEN_HEADER]: init.token ?? GATEWAY }),
         ...(init.auth === null ? {} : { authorization: init.auth ?? VALID }),
       },
     });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { decodeJwt, decodeProtectedHeader } from "jose";
 import { InternalTokenVerifier, type InternalKey } from "@samu/server-kit";
+import { silenceLogs } from "@samu/server-kit/testing";
 import {
   KEY_VALIDITY_MS,
   ROTATE_AFTER_MS,
@@ -41,7 +42,7 @@ function setup() {
   };
 }
 
-beforeEach(() => mock.method(console, "log", () => undefined));
+beforeEach(() => silenceLogs());
 afterEach(() => mock.restoreAll());
 
 describe("SigningKeyService", () => {

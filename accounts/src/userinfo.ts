@@ -1,4 +1,4 @@
-import { log, OidcDiscovery } from "@samu/server-kit";
+import { describeFetchError, log, OidcDiscovery } from "@samu/server-kit";
 
 const REFRESH_AFTER_MS = 24 * 3_600_000;
 const REQUEST_TIMEOUT_MS = 5_000;
@@ -110,9 +110,7 @@ export class ProfileFetcher {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       },
     ).catch((e: unknown) => {
-      throw new Error(
-        `request failed: ${e instanceof Error ? e.name : "error"}`,
-      );
+      throw new Error(`request failed: ${describeFetchError(e)}`);
     });
     if (!response.ok) {
       await response.body?.cancel();

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+  CONNECTOR_ID_PATTERN,
   header,
   HttpError,
   log,
@@ -9,18 +10,20 @@ import {
   pathname as requestPath,
   readBody,
   respondWithError,
+  SERVICE_TOKEN_HEADER,
   sendJson,
+  UUID_PATTERN,
   type Identity,
 } from "@samu/server-kit";
 import { callerMayUse, identifyCaller } from "./auth.js";
 import { BifrostError } from "./bifrost.js";
-import { CONNECTOR_ID_PATTERN } from "./catalog.js";
 import type { Config } from "./config.js";
 import type { CredentialService } from "./credentials.js";
-import { UUID_PATTERN, type GrantService } from "./grants.js";
+import type { GrantService } from "./grants.js";
 import type { Principal, PrincipalStore } from "./principals.js";
 import type { SigningKeyService } from "./signingKeys.js";
 import type { ProfileSubject } from "./userinfo.js";
+import { bifrostUnavailable } from "./virtualKeys.js";
 
 export interface Deps {
   config: Pick<Config, "version" | "serviceTokens">;
@@ -261,7 +264,7 @@ export function createHandler(
       }
 
       const caller = identifyCaller(
-        header(req, "x-samu-service-token"),
+        header(req, SERVICE_TOKEN_HEADER),
         deps.config.serviceTokens,
       );
       const match = findRoute(method, pathname);
@@ -321,7 +324,7 @@ export function createHandler(
     } catch (e) {
       status = respondWithError(
         res,
-        e instanceof BifrostError ? bifrostUnavailable(e, requestId) : e,
+        e instanceof BifrostError ? bifrostFailure(e, requestId) : e,
         { requestId },
       );
     } finally {
@@ -337,17 +340,13 @@ export function createHandler(
   };
 }
 
-function bifrostUnavailable(e: BifrostError, requestId: string): HttpError {
+/** Logs what Bifrost said (already redacted) and answers with the generic 502. */
+function bifrostFailure(e: BifrostError, requestId: string): HttpError {
   log("bifrost_error", {
     requestId,
     operation: e.operation,
     status: e.status,
     error: e.message,
   });
-  return new HttpError(
-    502,
-    "Model gateway unavailable",
-    {},
-    "bifrost_unavailable",
-  );
+  return bifrostUnavailable();
 }

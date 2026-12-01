@@ -1,10 +1,7 @@
-import { HttpError, log } from "@samu/server-kit";
+import { HttpError, log, UUID_PATTERN } from "@samu/server-kit";
 import { getConnector, isShareable } from "./catalog.js";
 import { cleanDisplayName } from "./userinfo.js";
-import { ANTHROPIC } from "./virtualKeys.js";
-
-export const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+import { ANTHROPIC, repinOrThrow } from "./virtualKeys.js";
 
 export interface PrincipalSummary {
   id: string;
@@ -153,7 +150,8 @@ export class GrantService {
       connector: connector.id,
       grantId: created.view.id,
     });
-    if (connector.id === ANTHROPIC) await this.repin(created.affected);
+    if (connector.id === ANTHROPIC)
+      await repinOrThrow(this.deps.virtualKeys, created.affected);
     return created.view;
   }
 
@@ -180,22 +178,8 @@ export class GrantService {
       connector: revoked.connectorId,
       grantId,
     });
-    if (revoked.connectorId === ANTHROPIC) await this.repin(revoked.affected);
-  }
-
-  private async repin(principalIds: readonly string[]): Promise<void> {
-    try {
-      await this.deps.virtualKeys.repin(principalIds);
-    } catch {
-      // repin logs each failing principal; the caller learns only that Bifrost didn't take the change.
-      log("repin_incomplete", { count: principalIds.length });
-      throw new HttpError(
-        502,
-        "Model gateway unavailable",
-        {},
-        "bifrost_unavailable",
-      );
-    }
+    if (revoked.connectorId === ANTHROPIC)
+      await repinOrThrow(this.deps.virtualKeys, revoked.affected);
   }
 }
 

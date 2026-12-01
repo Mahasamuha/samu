@@ -1,3 +1,10 @@
+/** A canonical lowercase UUID, as in a path segment or a stored id. */
+export const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** A connector id: lowercase letters, digits and underscores, starting with a letter, up to 32 characters. */
+export const CONNECTOR_ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
+
 /** A route in a method + path-pattern table. */
 export interface KeyedRoute {
   /** `METHOD path`, with `{name}` for one path segment, e.g. `DELETE /grants/{id}`. */

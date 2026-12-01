@@ -1,6 +1,4 @@
-import { HttpError, log } from "@samu/server-kit";
-
-const REQUEST_TIMEOUT_MS = 3_000;
+import { accountsUnavailable, log, requestAccounts } from "@samu/server-kit";
 
 /** A provider credential accounts resolved for the caller (docs/phase4-api.md §3.2). Values are secrets: never log them. */
 export interface ApiKeyCredential {
@@ -31,37 +29,18 @@ export interface AccountsCredentialsOptions {
 
 /** `POST /internal/resolve` on the accounts service. Nothing is kept past the call. */
 export class AccountsCredentials implements CredentialSource {
-  private readonly fetchFn: typeof fetch;
-
-  constructor(private readonly options: AccountsCredentialsOptions) {
-    this.fetchFn = options.fetchFn ?? fetch;
-  }
+  constructor(private readonly options: AccountsCredentialsOptions) {}
 
   async resolve(
     authorization: string,
     connectors?: readonly string[],
   ): Promise<Record<string, ApiKeyCredential>> {
-    let response: Response;
-    try {
-      response = await this.fetchFn(
-        `${this.options.baseUrl}/internal/resolve`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-samu-service-token": this.options.serviceToken,
-            authorization,
-          },
-          body: JSON.stringify(connectors ? { connectors } : {}),
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        },
-      );
-    } catch (e) {
-      log("accounts_unreachable", {
-        error: e instanceof Error ? e.name : "unknown error",
-      });
-      throw accountsUnavailable();
-    }
+    const response = await requestAccounts(
+      this.options,
+      "POST",
+      "/internal/resolve",
+      { authorization, body: connectors ? { connectors } : {} },
+    );
     if (!response.ok) {
       await response.body?.cancel();
       log("accounts_rejected_resolve", { status: response.status });
@@ -85,13 +64,4 @@ export class AccountsCredentials implements CredentialSource {
     }
     return credentials;
   }
-}
-
-function accountsUnavailable(): HttpError {
-  return new HttpError(
-    503,
-    "Accounts service unavailable",
-    {},
-    "accounts_unavailable",
-  );
 }

@@ -1,6 +1,9 @@
 import type { BifrostAdmin } from "./bifrost.js";
-import { getConnector, validateFields } from "./catalog.js";
-import type { CredentialTx } from "./credentials.js";
+import { getConnector, validateFields, type Connector } from "./catalog.js";
+import {
+  ensureAnthropicProviderKey,
+  type CredentialTx,
+} from "./credentials.js";
 import type { Principal, PrincipalStore } from "./principals.js";
 import {
   ANTHROPIC,
@@ -8,16 +11,8 @@ import {
   type VirtualKeyDefaults,
 } from "./virtualKeys.js";
 
-/** Writes only the seed needs, on top of what virtual-key provisioning and credential writes use. */
-export interface SeedTx extends ProvisioningTx, CredentialTx {
-  /** Inserts or replaces the principal's credential for the connector; returns its id. The fields are encrypted. */
-  upsertApiKeyCredential(
-    principalId: string,
-    connectorId: string,
-    fields: Record<string, string>,
-    bifrostProviderKeyId: string | null,
-  ): Promise<string>;
-}
+/** The writes the seed makes: virtual-key provisioning plus credential writes. */
+export interface SeedTx extends ProvisioningTx, CredentialTx {}
 
 export interface SeedStore {
   withPrincipalLock<T>(
@@ -72,6 +67,13 @@ export async function seedOwner(
     throw new Error(
       "the Anthropic key, virtual key id and virtual key value go together",
     );
+  // The same checks as a credential write: a literal key, never an `env.` reference Bifrost would resolve itself.
+  const apiKey =
+    anthropicApiKey === undefined
+      ? undefined
+      : validateFields(requireApiKeyConnector(ANTHROPIC), {
+          apiKey: anthropicApiKey,
+        }).apiKey;
   const principal = await deps.principals.upsertBySubject(input.subject);
   const result = await deps.store.withPrincipalLock(
     principal.id,
@@ -79,52 +81,32 @@ export async function seedOwner(
       // Before anything is written to Bifrost: a failure here leaves nothing to undo there.
       const imported: string[] = [];
       for (const [connectorId, raw] of Object.entries(input.connectors ?? {})) {
-        const connector = getConnector(connectorId);
-        if (!connector || connector.auth.kind !== "api_key")
-          throw new Error(`cannot import ${connectorId}`);
-        await tx.upsertApiKeyCredential(
+        await tx.saveApiKeyCredential(
           principal.id,
           connectorId,
-          validateFields(connector, raw),
+          validateFields(requireApiKeyConnector(connectorId), raw),
           null,
         );
         imported.push(connectorId);
       }
       if (
-        anthropicApiKey === undefined ||
+        apiKey === undefined ||
         virtualKeyId === undefined ||
         virtualKeyValue === undefined
       )
         return { credentialId: undefined, reused: false, imported };
-      const existing = await tx.getApiKeyCredential(principal.id, ANTHROPIC);
-      let credentialId = existing?.id;
-      let providerKeyId = existing?.bifrostProviderKeyId ?? null;
-      let createdKeyId: string | undefined;
-      const reused = providerKeyId !== null;
-      if (!providerKeyId) {
-        const fields = { apiKey: anthropicApiKey };
-        credentialId = await tx.upsertApiKeyCredential(
-          principal.id,
-          ANTHROPIC,
-          fields,
-          null,
-        );
-        providerKeyId = `anthropic-${credentialId}`;
-        // Before any other Bifrost write: a failure here rolls the credential row back too.
-        await deps.bifrost.createProviderKey({
-          id: providerKeyId,
-          name: providerKeyId,
-          value: anthropicApiKey,
-          models: deps.defaults.allowedModels,
-        });
-        createdKeyId = providerKeyId;
-        await tx.upsertApiKeyCredential(
-          principal.id,
-          ANTHROPIC,
-          fields,
-          providerKeyId,
-        );
-      }
+      // A rerun keeps the provider key it made (and its value): it only re-pins. Changing the value is the
+      // credentials route's job.
+      const ensured = await ensureAnthropicProviderKey(
+        tx,
+        deps.bifrost,
+        deps.defaults.allowedModels,
+        principal.id,
+        apiKey,
+        "keep",
+      );
+      const { credentialId, providerKeyId, createdKeyId } = ensured;
+      const reused = createdKeyId === undefined;
       try {
         await deps.bifrost.updateVirtualKey(virtualKeyId, {
           providerKeyIds: [providerKeyId],
@@ -146,4 +128,12 @@ export async function seedOwner(
     },
   );
   return { principal, ...result };
+}
+
+/** The catalog entry for an API-key connector; the seed can import nothing else. */
+function requireApiKeyConnector(id: string): Connector {
+  const connector = getConnector(id);
+  if (!connector || connector.auth.kind !== "api_key")
+    throw new Error(`cannot import ${id}`);
+  return connector;
 }

@@ -6,6 +6,11 @@ import {
   type JWK,
   type JWTPayload,
 } from "jose";
+import {
+  accountsUnavailable,
+  requestAccounts,
+  type AccountsRequestOptions,
+} from "./accounts.js";
 import { HttpError } from "./errors.js";
 import type { Identity } from "./verifier.js";
 
@@ -102,12 +107,11 @@ function invalidToken(): HttpError {
   });
 }
 
-export interface RemoteKeySourceOptions {
-  /** Full URL of accounts' `GET /internal/signing-keys`. */
-  url: string;
-  /** Headers for that request, i.e. the MCP service token. */
-  headers: Record<string, string>;
-  fetchFn?: typeof fetch;
+export interface RemoteKeySourceOptions extends AccountsRequestOptions {
+  /** Base URL of the accounts service; the keys come from its `GET /internal/signing-keys`. */
+  baseUrl: string;
+  /** The MCP service token. */
+  serviceToken: string;
   now?: () => number;
   /** How long a fetched key set is trusted before the next lookup refetches it. Default 5 minutes. */
   cacheMs?: number;
@@ -125,13 +129,11 @@ export class RemoteKeySource implements InternalKeySource {
   private keys = new Map<string, InternalKey>();
   private fetchedAt: number | undefined;
   private inFlight: Promise<void> | undefined;
-  private readonly fetchFn: typeof fetch;
   private readonly now: () => number;
   private readonly cacheMs: number;
   private readonly cooldownMs: number;
 
   constructor(private readonly options: RemoteKeySourceOptions) {
-    this.fetchFn = options.fetchFn ?? fetch;
     this.now = options.now ?? Date.now;
     this.cacheMs = options.cacheMs ?? 5 * 60_000;
     this.cooldownMs = options.refetchCooldownMs ?? 10_000;
@@ -156,10 +158,11 @@ export class RemoteKeySource implements InternalKeySource {
 
   private async load(): Promise<void> {
     try {
-      const response = await this.fetchFn(this.options.url, {
-        headers: this.options.headers,
-        signal: AbortSignal.timeout(5_000),
-      });
+      const response = await requestAccounts(
+        this.options,
+        "GET",
+        "/internal/signing-keys",
+      );
       if (!response.ok) {
         await response.body?.cancel();
         throw new Error(`status ${response.status}`);
@@ -167,13 +170,7 @@ export class RemoteKeySource implements InternalKeySource {
       this.keys = parseKeys(await response.json());
       this.fetchedAt = this.now();
     } catch {
-      if (this.keys.size === 0)
-        throw new HttpError(
-          503,
-          "Accounts service unavailable",
-          {},
-          "accounts_unavailable",
-        );
+      if (this.keys.size === 0) throw accountsUnavailable();
       // Keys already held keep answering; the next retry is one cooldown away rather than on every request.
       this.fetchedAt = this.now() - this.cacheMs + this.cooldownMs;
     }

@@ -1,3 +1,4 @@
+import { describeFetchError } from "@samu/server-kit";
 import type { Config } from "./config.js";
 
 /** The parts of the config a search reads. The API key comes from accounts, per person, and is passed separately. */
@@ -48,7 +49,9 @@ export async function search(
       signal: AbortSignal.timeout(10_000),
     });
   } catch (e) {
-    throw new SearchError(`Search service unreachable: ${String(e)}`);
+    throw new SearchError(
+      `Search service unreachable: ${describeFetchError(e)}`,
+    );
   }
   if (!response.ok)
     throw new SearchError(`Search service returned ${response.status}`);

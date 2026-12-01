@@ -74,14 +74,17 @@ describe("seedOwner connector import", () => {
     const order: string[] = [];
     const tx = {
       getApiKeyCredential: () => Promise.resolve(undefined),
-      upsertApiKeyCredential: (
+      saveApiKeyCredential: (
         _p: string,
         connectorId: string,
         fields: Record<string, string>,
       ) => {
         order.push(connectorId);
         saved.set(connectorId, fields);
-        return Promise.resolve(`id-${connectorId}`);
+        return Promise.resolve({
+          id: `id-${connectorId}`,
+          updatedAt: new Date(),
+        });
       },
       saveVirtualKey: () => Promise.resolve(),
     } as unknown as SeedTx;
@@ -100,7 +103,7 @@ describe("seedOwner connector import", () => {
   }
   const base = {
     subject: "s",
-    anthropicApiKey: "a",
+    anthropicApiKey: "sk-ant-aaaaaaaaaaaaaaaaaaaaaaaa",
     virtualKeyId: "v",
     virtualKeyValue: "vv",
   };

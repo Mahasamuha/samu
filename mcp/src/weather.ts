@@ -1,3 +1,4 @@
+import { describeFetchError } from "@samu/server-kit";
 import type { Config } from "./config.js";
 
 /**
@@ -313,7 +314,7 @@ async function getJson(
       signal: AbortSignal.timeout(10_000),
     });
   } catch (e) {
-    throw new WeatherError(`${what} unreachable: ${String(e)}`);
+    throw new WeatherError(`${what} unreachable: ${describeFetchError(e)}`);
   }
   if (!response.ok)
     throw new WeatherError(`${what} returned ${response.status}`);

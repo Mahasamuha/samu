@@ -17,8 +17,8 @@ const { handle } = createHandlers(config, catalog, {
   // refetched on an unknown kid.
   verifier: new InternalTokenVerifier(
     new RemoteKeySource({
-      url: `${config.accountsUrl}/internal/signing-keys`,
-      headers: { "x-samu-service-token": config.accountsMcpToken },
+      baseUrl: config.accountsUrl,
+      serviceToken: config.accountsMcpToken,
     }),
   ),
   credentials: new AccountsCredentials({

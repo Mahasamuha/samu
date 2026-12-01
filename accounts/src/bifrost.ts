@@ -1,3 +1,4 @@
+import { describeFetchError } from "@samu/server-kit";
 import type { Config } from "./config.js";
 
 /** Bifrost could not be reached, or answered with an error status. Messages never carry secrets. */
@@ -317,13 +318,7 @@ export class BifrostClient implements BifrostAdmin {
       );
     } catch (e) {
       // Name and system error code only: fetch's message can include the request URL.
-      const code = (e instanceof Error ? e.cause : undefined) as
-        { code?: unknown } | undefined;
-      throw new BifrostError(
-        operation,
-        undefined,
-        `${e instanceof Error ? e.name : "network error"}${typeof code?.code === "string" ? ` ${code.code}` : ""}`,
-      );
+      throw new BifrostError(operation, undefined, describeFetchError(e));
     }
     const text = await response.text().catch(() => "");
     if (!response.ok)
@@ -361,9 +356,44 @@ function objectField(
     : undefined;
 }
 
-function redact(text: string): string {
+/** Secrets Bifrost's error bodies can echo: provider and virtual keys, and bearer tokens. */
+const KEY_PATTERN = /sk-[\w-]+/g;
+const JWT_PATTERN = /eyJ[\w-]+\.[\w-]+\.[\w-]*/g;
+
+function maskText(text: string): string {
   return text
-    .replace(/sk-[\w-]+/g, "sk-<redacted>")
-    .replace(/"value"\s*:\s*"[^"]*"/g, '"value":"<redacted>"')
-    .slice(0, DETAIL_LIMIT);
+    .replace(KEY_PATTERN, "sk-<redacted>")
+    .replace(JWT_PATTERN, "<jwt-redacted>");
+}
+
+/** Masks every `value` string field (where Bifrost puts key values) and any key or token inside a string. */
+function maskJson(node: unknown): unknown {
+  if (typeof node === "string") return maskText(node);
+  if (Array.isArray(node)) return node.map(maskJson);
+  if (typeof node !== "object" || node === null) return node;
+  return Object.fromEntries(
+    Object.entries(node).map(([key, child]) => [
+      key,
+      key === "value" && typeof child === "string"
+        ? "<redacted>"
+        : maskJson(child),
+    ]),
+  );
+}
+
+/**
+ * An error body made safe for the log. A JSON body is masked field by field, which catches a value whatever its
+ * escaping or position; anything else (a proxy's HTML page, a truncated body) falls back to patterns over the text.
+ */
+function redact(text: string): string {
+  let masked: string;
+  try {
+    masked = JSON.stringify(maskJson(JSON.parse(text)));
+  } catch {
+    masked = maskText(text).replace(
+      /"value"\s*:\s*"[^"]*"/g,
+      '"value":"<redacted>"',
+    );
+  }
+  return masked.slice(0, DETAIL_LIMIT);
 }

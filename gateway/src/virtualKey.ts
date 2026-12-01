@@ -1,5 +1,5 @@
-import { HttpError, log } from "@samu/server-kit";
-import { accountsUnavailable, type AccountsClient } from "./accountsClient.js";
+import { accountsUnavailable, HttpError, log } from "@samu/server-kit";
+import type { AccountsClient } from "./accountsClient.js";
 
 interface Entry {
   key: string;
@@ -65,11 +65,19 @@ export class VirtualKeyResolver {
       log("accounts_bad_lookup_response");
       throw accountsUnavailable();
     }
+    this.prune();
     this.cache.set(subject, {
       key: body.virtualKey,
       expiresAt: this.now() + this.ttlMs,
     });
     return body.virtualKey;
+  }
+
+  /** Drops expired entries, so subjects that stopped calling don't accumulate. Runs on every insert. */
+  private prune(): void {
+    const now = this.now();
+    for (const [subject, entry] of this.cache)
+      if (entry.expiresAt <= now) this.cache.delete(subject);
   }
 
   /** Forgets the cached key, e.g. after Bifrost rejected it. */

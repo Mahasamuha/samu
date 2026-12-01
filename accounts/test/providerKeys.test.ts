@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
+import { captureLogs } from "@samu/server-kit/testing";
 import { ProviderKeySweep } from "../src/providerKeys.js";
 
 const U1 = "5ce35ea1-c23f-416f-9cd4-697c2d61b7b9";
@@ -7,10 +8,12 @@ const U2 = "8afdba00-1111-4222-8333-444455556666";
 
 let logs: string[];
 beforeEach(() => {
-  logs = [];
-  mock.method(console, "log", (line: string) => void logs.push(line));
+  logs = captureLogs();
 });
-afterEach(() => mock.restoreAll());
+afterEach(() => {
+  mock.restoreAll();
+  mock.timers.reset();
+});
 
 function setup(options: {
   inBifrost: string[];
@@ -102,5 +105,33 @@ describe("ProviderKeySweep", () => {
       virtualKeys: { repin: () => Promise.reject(new Error("bifrost down")) },
     });
     await assert.rejects(sweep.run(), /bifrost down/);
+  });
+
+  test("by default a suspect key is given 30 s to appear in the database", async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    let reads = 0;
+    const sweep = new ProviderKeySweep({
+      bifrost: {
+        listProviderKeyIds: () => Promise.resolve([`anthropic-${U1}`]),
+        deleteProviderKey: () => Promise.resolve(),
+      },
+      store: {
+        knownProviderKeyIds: () => {
+          reads++;
+          return Promise.resolve(new Set<string>());
+        },
+        principalsPinnedTo: () => Promise.resolve([]),
+      },
+      virtualKeys: { repin: () => Promise.resolve() },
+    });
+    const run = sweep.run();
+    // Let the first read and the wait begin.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    mock.timers.tick(29_999);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(reads, 1, "still waiting");
+    mock.timers.tick(1);
+    assert.equal(await run, 1);
+    assert.equal(reads, 2);
   });
 });

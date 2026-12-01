@@ -35,6 +35,16 @@ describe("VirtualKeyResolver", () => {
     assert.equal(state.calls, 2);
   });
 
+  test("expired entries of other subjects are pruned on insert", async () => {
+    const { resolver, state } = setup(keyResponse);
+    await resolver.get("a", "Bearer t");
+    await resolver.get("b", "Bearer t");
+    state.time = 61_000;
+    await resolver.get("c", "Bearer t");
+    // Only "c" is left; "a" and "b" expired without being asked for again.
+    assert.equal(resolver["cache"].size, 1);
+  });
+
   test("drop forgets one subject only", async () => {
     const { resolver, state } = setup(keyResponse);
     await resolver.get("a", "Bearer t");

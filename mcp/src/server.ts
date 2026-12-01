@@ -40,12 +40,20 @@ export interface ServerDeps {
 }
 
 /**
- * The connectors one request needs resolved: the called tool's alone for a `tools/call` (so a call asks accounts
- * for one credential, not all), otherwise all (undefined). An unknown tool needs none.
+ * The connectors one request needs resolved: none for the handshake (`initialize`, `ping`, `notifications/*`),
+ * which never touches a credential; the called tool's alone for a `tools/call` (so a call asks accounts for one
+ * credential, not all); otherwise all (undefined). An unknown tool needs none.
  */
 export function connectorsFor(body: unknown): string[] | undefined {
   const request = body as { method?: unknown; params?: { name?: unknown } };
-  if (request?.method !== "tools/call") return undefined;
+  const method = request?.method;
+  if (
+    method === "initialize" ||
+    method === "ping" ||
+    (typeof method === "string" && method.startsWith("notifications/"))
+  )
+    return [];
+  if (method !== "tools/call") return undefined;
   const name = request.params?.name;
   const connector =
     typeof name === "string" && Object.hasOwn(TOOL_CONNECTORS, name)
@@ -310,7 +318,7 @@ function registerMusic(server: McpServer, plex: PlexFields): void {
             "The artist, when the user named one with an album or song.",
           ),
       },
-      annotations: { readOnlyHint: true, openWorldHint: false },
+      annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async ({ kind, name, artist }) => {
       const started = performance.now();

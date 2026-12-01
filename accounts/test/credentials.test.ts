@@ -1,200 +1,29 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { HttpError } from "@samu/server-kit";
-import type { CreateProviderKey } from "../src/bifrost.js";
-import {
-  CredentialService,
-  type CredentialRow,
-  type CredentialStore,
-  type CredentialTx,
-} from "../src/credentials.js";
+import { captureLogs } from "@samu/server-kit/testing";
+import { CredentialService } from "../src/credentials.js";
+import { FakeBifrost, FakeCredentialStore } from "./fakes.js";
 
 const ME = "me";
 const OTHER = "other";
 const THIRD = "third";
-const SECRET = "sk-test-secret-value-9876";
-
-interface StoredCredential {
-  id: string;
-  ownerId: string;
-  connectorId: string;
-  fields: Record<string, string>;
-  providerKeyId: string | null;
-  updatedAt: Date;
-}
-interface StoredGrant {
-  id: string;
-  credentialId: string;
-  granteeId: string | null;
-  createdAt: Date;
-}
-
-/** An in-memory store with the semantics of the real one: unique per owner and connector, grants cascade. */
-class FakeStore implements CredentialStore, CredentialTx {
-  credentials: StoredCredential[] = [];
-  grants: StoredGrant[] = [];
-  principals = [ME, OTHER, THIRD];
-  names: Record<string, string | null> = { me: "Me", other: "Other Person" };
-  failSave = false;
-  private seq = 0;
-  locks: string[] = [];
-
-  withPrincipalLock<T>(
-    principalId: string,
-    fn: (tx: CredentialTx) => Promise<T>,
-  ): Promise<T> {
-    this.locks.push(principalId);
-    // A failed transaction leaves nothing behind.
-    const snapshot = {
-      credentials: this.credentials.map((c) => ({ ...c })),
-      grants: [...this.grants],
-    };
-    return fn(this).catch((e: unknown) => {
-      this.credentials = snapshot.credentials;
-      this.grants = snapshot.grants;
-      throw e;
-    });
-  }
-  getApiKeyCredential(principalId: string, connectorId: string) {
-    const c = this.credentials.find(
-      (c) => c.ownerId === principalId && c.connectorId === connectorId,
-    );
-    return Promise.resolve(
-      c && { id: c.id, bifrostProviderKeyId: c.providerKeyId },
-    );
-  }
-  saveApiKeyCredential(
-    principalId: string,
-    connectorId: string,
-    fields: Record<string, string>,
-    providerKeyId: string | null,
-  ) {
-    if (this.failSave) return Promise.reject(new Error("db down"));
-    let c = this.credentials.find(
-      (c) => c.ownerId === principalId && c.connectorId === connectorId,
-    );
-    if (!c) {
-      c = {
-        id: `cred-${++this.seq}`,
-        ownerId: principalId,
-        connectorId,
-        fields,
-        providerKeyId,
-        updatedAt: new Date("2026-12-01T10:00:00Z"),
-      };
-      this.credentials.push(c);
-    }
-    c.fields = fields;
-    c.providerKeyId = providerKeyId;
-    c.updatedAt = new Date("2026-12-01T11:00:00Z");
-    return Promise.resolve({ id: c.id, updatedAt: c.updatedAt });
-  }
-  deleteApiKeyCredential(principalId: string, connectorId: string) {
-    const gone = this.credentials.find(
-      (c) => c.ownerId === principalId && c.connectorId === connectorId,
-    );
-    this.credentials = this.credentials.filter((c) => c !== gone);
-    this.grants = this.grants.filter((g) => g.credentialId !== gone?.id);
-    return Promise.resolve();
-  }
-  affectedPrincipalIds(credentialId: string) {
-    const credential = this.credentials.find((c) => c.id === credentialId);
-    if (!credential) return Promise.resolve([]);
-    const grants = this.grants.filter((g) => g.credentialId === credentialId);
-    if (grants.some((g) => g.granteeId === null))
-      return Promise.resolve([...this.principals]);
-    return Promise.resolve([
-      ...new Set([
-        credential.ownerId,
-        ...grants.map((g) => g.granteeId as string),
-      ]),
-    ]);
-  }
-  candidates(principalId: string, connectorIds?: readonly string[]) {
-    const wanted = (c: StoredCredential) =>
-      !connectorIds || connectorIds.includes(c.connectorId);
-    const row = (c: StoredCredential): CredentialRow => ({
-      connectorId: c.connectorId,
-      credentialId: c.id,
-      ownerId: c.ownerId,
-      ownerDisplayName: this.names[c.ownerId] ?? null,
-      bifrostProviderKeyId: c.providerKeyId,
-      updatedAt: c.updatedAt,
-    });
-    const own = this.credentials
-      .filter((c) => c.ownerId === principalId && wanted(c))
-      .map(row);
-    const granted = this.grants
-      .filter((g) => g.granteeId === principalId || g.granteeId === null)
-      .flatMap((g) => {
-        const c = this.credentials.find((c) => c.id === g.credentialId);
-        return c && wanted(c)
-          ? [
-              {
-                ...row(c),
-                grant: {
-                  id: g.id,
-                  granteeId: g.granteeId,
-                  createdAt: g.createdAt,
-                },
-              },
-            ]
-          : [];
-      });
-    return Promise.resolve([...own, ...granted]);
-  }
-  readFields(items: ReadonlyArray<{ credentialId: string }>) {
-    return Promise.resolve(
-      new Map(
-        items.flatMap(({ credentialId }) => {
-          const c = this.credentials.find((c) => c.id === credentialId);
-          return c ? [[c.id, { ...c.fields }] as const] : [];
-        }),
-      ),
-    );
-  }
-  grant(credentialId: string, granteeId: string | null, day = 1) {
-    this.grants.push({
-      id: `grant-${this.grants.length + 1}`,
-      credentialId,
-      granteeId,
-      createdAt: new Date(`2026-11-0${day}T00:00:00Z`),
-    });
-  }
-}
+const SECRET = "sk-ant-test-secret-value-9876";
+/** A well-formed Anthropic key distinguished by its label. */
+const anthropicKey = (label: string) => `sk-ant-${label}-0123456789abcdefghij`;
 
 function setup() {
-  const store = new FakeStore();
   const events: string[] = [];
-  const providerKeys: CreateProviderKey[] = [];
-  const updated: CreateProviderKey[] = [];
-  const failures = {
-    create: false,
-    update: false,
-    delete: false,
-    repin: false,
-  };
+  const store = new FakeCredentialStore([
+    { id: ME, displayName: "Me" },
+    { id: OTHER, displayName: "Other Person" },
+    { id: THIRD, displayName: null },
+  ]);
+  const bifrost = new FakeBifrost(events);
+  const failures = Object.assign(bifrost.failures, { repin: false });
   const service = new CredentialService({
     store,
-    bifrost: {
-      createProviderKey: (key) => {
-        events.push(`create ${key.id}`);
-        if (failures.create) return Promise.reject(new Error("bifrost"));
-        providerKeys.push(key);
-        return Promise.resolve();
-      },
-      updateProviderKey: (key) => {
-        events.push(`update ${key.id}`);
-        if (failures.update) return Promise.reject(new Error("bifrost"));
-        updated.push(key);
-        return Promise.resolve();
-      },
-      deleteProviderKey: (id) => {
-        events.push(`delete ${id}`);
-        if (failures.delete) return Promise.reject(new Error("bifrost"));
-        return Promise.resolve();
-      },
-    },
+    bifrost,
     virtualKeys: {
       repin: (ids) => {
         events.push(`repin ${[...ids].sort().join(",")}`);
@@ -206,7 +35,28 @@ function setup() {
     allowedModels: ["model-a"],
     upstreamUrls: { CONSTELLATION_MCP_URL: undefined },
   });
-  return { store, service, events, providerKeys, updated, failures };
+  return {
+    store,
+    service,
+    events,
+    providerKeys: bifrost.providerKeys,
+    updated: bifrost.updatedProviderKeys,
+    failures,
+  };
+}
+
+/** A grant made on the given day of November 2026 (ties in age are resolved by the resolution rules). */
+function grant(
+  store: FakeCredentialStore,
+  credentialId: string,
+  granteeId: string | null,
+  day = 1,
+) {
+  store.addGrant(
+    credentialId,
+    granteeId,
+    new Date(`2026-11-0${day}T00:00:00Z`),
+  );
 }
 
 async function failure(promise: Promise<unknown>): Promise<HttpError> {
@@ -221,8 +71,7 @@ async function failure(promise: Promise<unknown>): Promise<HttpError> {
 
 let logs: string[];
 beforeEach(() => {
-  logs = [];
-  mock.method(console, "log", (line: string) => void logs.push(line));
+  logs = captureLogs();
 });
 afterEach(() => mock.restoreAll());
 
@@ -302,7 +151,9 @@ describe("CredentialService.put for anthropic", () => {
 
   test("a later write replaces the value in place and keeps the provider key id", async () => {
     const { store, service, events, updated, providerKeys } = setup();
-    await service.put(ME, "anthropic", { fields: { apiKey: "first" } });
+    await service.put(ME, "anthropic", {
+      fields: { apiKey: anthropicKey("first") },
+    });
     events.length = 0;
     await service.put(ME, "anthropic", { fields: { apiKey: SECRET } });
     assert.equal(providerKeys.length, 1, "no second provider key");
@@ -320,14 +171,20 @@ describe("CredentialService.put for anthropic", () => {
 
   test("re-pins the owner, explicit grantees, and everyone for a wildcard", async () => {
     const { store, service, events } = setup();
-    await service.put(ME, "anthropic", { fields: { apiKey: "a" } });
-    store.grant("cred-1", OTHER);
+    await service.put(ME, "anthropic", {
+      fields: { apiKey: anthropicKey("a") },
+    });
+    grant(store, "cred-1", OTHER);
     events.length = 0;
-    await service.put(ME, "anthropic", { fields: { apiKey: "b" } });
+    await service.put(ME, "anthropic", {
+      fields: { apiKey: anthropicKey("b") },
+    });
     assert.deepEqual(events.at(-1), `repin ${[ME, OTHER].sort().join(",")}`);
-    store.grant("cred-1", null);
+    grant(store, "cred-1", null);
     events.length = 0;
-    await service.put(ME, "anthropic", { fields: { apiKey: "c" } });
+    await service.put(ME, "anthropic", {
+      fields: { apiKey: anthropicKey("c") },
+    });
     assert.deepEqual(
       events.at(-1),
       `repin ${[ME, OTHER, THIRD].sort().join(",")}`,
@@ -347,12 +204,16 @@ describe("CredentialService.put for anthropic", () => {
 
   test("a failed replace in Bifrost rolls the stored value back", async () => {
     const { store, service, failures } = setup();
-    await service.put(ME, "anthropic", { fields: { apiKey: "old" } });
+    await service.put(ME, "anthropic", {
+      fields: { apiKey: anthropicKey("old") },
+    });
     failures.update = true;
     await assert.rejects(
-      service.put(ME, "anthropic", { fields: { apiKey: "new" } }),
+      service.put(ME, "anthropic", { fields: { apiKey: anthropicKey("new") } }),
     );
-    assert.deepEqual(store.credentials[0]?.fields, { apiKey: "old" });
+    assert.deepEqual(store.credentials[0]?.fields, {
+      apiKey: anthropicKey("old"),
+    });
   });
 
   test("a database failure after the provider key was created deletes that key again", async () => {
@@ -389,7 +250,7 @@ describe("CredentialService.remove", () => {
   test("deletes the credential and its grants", async () => {
     const { store, service } = setup();
     await service.put(ME, "brave", { fields: { apiKey: "k" } });
-    store.grant("cred-1", OTHER);
+    grant(store, "cred-1", OTHER);
     await service.remove(ME, "brave");
     assert.deepEqual(store.credentials, []);
     assert.deepEqual(store.grants, []);
@@ -413,8 +274,10 @@ describe("CredentialService.remove", () => {
 
   test("anthropic: re-pins affected principals first, then deletes the provider key", async () => {
     const { store, service, events } = setup();
-    await service.put(ME, "anthropic", { fields: { apiKey: "a" } });
-    store.grant("cred-1", OTHER);
+    await service.put(ME, "anthropic", {
+      fields: { apiKey: anthropicKey("a") },
+    });
+    grant(store, "cred-1", OTHER);
     events.length = 0;
     await service.remove(ME, "anthropic");
     assert.deepEqual(events, [
@@ -425,7 +288,9 @@ describe("CredentialService.remove", () => {
 
   test("anthropic: a failed re-pin keeps the provider key and says so in the log", async () => {
     const { service, events, failures } = setup();
-    await service.put(ME, "anthropic", { fields: { apiKey: "a" } });
+    await service.put(ME, "anthropic", {
+      fields: { apiKey: anthropicKey("a") },
+    });
     events.length = 0;
     failures.repin = true;
     await assert.rejects(service.remove(ME, "anthropic"));
@@ -452,7 +317,7 @@ describe("CredentialService.listConnectors", () => {
   });
 
   test("Constellation is available once its URL is configured", async () => {
-    const store = new FakeStore();
+    const { store } = setup();
     const service = new CredentialService({
       store,
       bifrost: {} as never,
@@ -467,8 +332,8 @@ describe("CredentialService.listConnectors", () => {
     const { store, service } = setup();
     await service.put(OTHER, "brave", { fields: { apiKey: "k" } });
     await service.put(OTHER, "pirate_weather", { fields: { apiKey: "k" } });
-    store.grant("cred-1", ME);
-    store.grant("cred-2", null);
+    grant(store, "cred-1", ME);
+    grant(store, "cred-2", null);
     await service.put(ME, "pirate_weather", { fields: { apiKey: "mine" } });
     const list = await service.listConnectors(ME);
     const brave = list.find((c) => c.id === "brave");
@@ -487,8 +352,8 @@ describe("CredentialService.listConnectors", () => {
     await service.put(OTHER, "plex", {
       fields: { token: "t", url: "https://p.example.invalid" },
     });
-    store.grant("cred-1", null);
-    store.grant("cred-2", ME);
+    grant(store, "cred-1", null);
+    grant(store, "cred-2", ME);
     const third = await statusOf(service, THIRD);
     assert.equal(third.brave, "shared");
     assert.equal(third.plex, "available");
@@ -569,12 +434,12 @@ describe("CredentialService.resolve", () => {
   test("follows own, then explicit grant, then wildcard, and reports the source", async () => {
     const { store, service } = setup();
     await service.put(OTHER, "brave", { fields: { apiKey: "owner-key" } });
-    store.grant("cred-1", null, 1);
+    grant(store, "cred-1", null, 1);
     assert.deepEqual((await service.resolve(ME)).resolved.brave?.fields, {
       apiKey: "owner-key",
     });
     assert.match(logs.at(-1) ?? "", /"source":"wildcard"/);
-    store.grant("cred-1", ME, 2);
+    grant(store, "cred-1", ME, 2);
     await service.resolve(ME);
     assert.match(logs.at(-1) ?? "", /"source":"grant"/);
     await service.put(ME, "brave", { fields: { apiKey: "mine" } });
@@ -588,7 +453,7 @@ describe("CredentialService.resolve", () => {
     const { store, service } = setup();
     assert.deepEqual((await service.resolve(ME)).resolved, {});
     await service.put(OTHER, "brave", { fields: { apiKey: "k" } });
-    store.grant("cred-1", null);
+    grant(store, "cred-1", null);
     assert.ok((await service.resolve(ME)).resolved.brave);
     await service.remove(OTHER, "brave");
     assert.deepEqual((await service.resolve(ME)).resolved, {});

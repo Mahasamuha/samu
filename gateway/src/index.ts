@@ -25,6 +25,8 @@ import { RateLimiter } from "./rateLimit.js";
 import { findRoute } from "./routes.js";
 import { VirtualKeyResolver } from "./virtualKey.js";
 
+const REQUEST_RECEIVE_TIMEOUT_MS = 30_000;
+
 const config = loadConfig();
 const verifier = new TokenVerifier(config);
 const limiter = new RateLimiter(
@@ -194,6 +196,9 @@ function rateLimited(retryAfter: number): HttpError {
 }
 
 const server = createServer((req, res) => void handle(req, res));
+// Bounds how long a client may take to send its request (a slow-loris guard). Node applies it until the request
+// is fully received; it does not touch the response, so long SSE streams are unaffected.
+server.requestTimeout = REQUEST_RECEIVE_TIMEOUT_MS;
 server.listen(config.port, () =>
   log("listening", {
     version: config.version,

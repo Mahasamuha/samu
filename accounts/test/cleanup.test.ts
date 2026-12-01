@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
+import { silenceLogs } from "@samu/server-kit/testing";
 import { Cleanup, type CleanupStore } from "../src/cleanup.js";
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");
 
-beforeEach(() => mock.method(console, "log", () => undefined));
+beforeEach(() => silenceLogs());
 afterEach(() => mock.restoreAll());
 
 describe("Cleanup", () => {

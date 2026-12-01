@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
-import { afterEach, test } from "node:test";
+import { afterEach, mock, test } from "node:test";
 import { musicFind, PlexError, type PlexFields } from "../src/plex.js";
+import { captureLogs } from "@samu/server-kit/testing";
 import { FAKE_KEY } from "./helpers.js";
 
 // plex.ts uses node:https directly (for the TLS name check), so the tests replace https.request with a fake
@@ -12,18 +13,22 @@ const realRequest = https.request;
 afterEach(() => {
   https.request = realRequest;
   syncBuiltinESMExports();
+  mock.timers.reset();
 });
 
 interface Seen {
   url: URL;
   headers: Record<string, string>;
   options: Record<string, unknown>;
+  destroyed: boolean;
 }
 
 type Reply = {
   status?: number;
   body?: unknown;
   raw?: string;
+  /** Never answers, as a server that accepts the connection and goes quiet. */
+  hang?: true;
   error?: NodeJS.ErrnoException;
 };
 
@@ -34,18 +39,24 @@ function fakePlex(route: (path: string) => Reply): Seen[] {
     options: Record<string, unknown>,
     callback: (res: EventEmitter & { statusCode?: number }) => void,
   ) => {
-    seen.push({
+    const entry: Seen = {
       url,
       headers: options.headers as Record<string, string>,
       options,
-    });
+      destroyed: false,
+    };
+    seen.push(entry);
     const req = new EventEmitter() as EventEmitter & {
       end(): void;
       destroy(e?: Error): void;
     };
-    req.destroy = (e) => e && req.emit("error", e);
+    req.destroy = (e) => {
+      entry.destroyed = true;
+      if (e) req.emit("error", e);
+    };
     req.end = () => {
       const reply = route(url.pathname + url.search);
+      if (reply.hang) return;
       queueMicrotask(() => {
         if (reply.error) return req.emit("error", reply.error);
         const res = new EventEmitter() as EventEmitter & {
@@ -292,27 +303,55 @@ test("the section name is matched without regard to case", async () => {
   assert.equal(result.status, "not_found");
 });
 
-test("HTTP errors, unreadable data and connection failures are PlexErrors without the token", async () => {
+test("failures are generic PlexErrors: no host, code, token or body in the message, the cause in the log", async () => {
+  const logs = captureLogs();
+  const ask = () => musicFind(config, { kind: "album", name: "x" });
+  const message = async () => {
+    try {
+      await ask();
+    } catch (e) {
+      assert.ok(e instanceof PlexError);
+      return e.message;
+    }
+    return assert.fail("expected a rejection");
+  };
   fakePlex(() => ({ status: 401 }));
-  await assert.rejects(
-    musicFind(config, { kind: "album", name: "x" }),
-    (e) => e instanceof PlexError && /Plex returned 401/.test(e.message),
-  );
+  assert.equal(await message(), "Plex answered 401");
   fakePlex(() => ({ raw: "<html>" }));
-  await assert.rejects(
-    musicFind(config, { kind: "album", name: "x" }),
-    /unreadable data/,
-  );
+  assert.equal(await message(), "Plex returned an unexpected response");
   fakePlex(() => ({
-    error: Object.assign(new Error(""), { code: "ECONNREFUSED" }),
+    error: Object.assign(new Error(config.url), { code: "ECONNREFUSED" }),
   }));
+  assert.equal(await message(), "Plex unreachable");
+  const logged = logs.join("\n");
+  assert.match(logged, /ECONNREFUSED/);
+  assert.ok(!logged.includes(FAKE_KEY));
+  assert.ok(!logged.includes(config.url));
+});
+
+test("an answer over 2 MB is cut off: the request is destroyed and the call rejected", async () => {
+  captureLogs();
+  const seen = fakePlex(() => ({ raw: "x".repeat(2 * 1024 * 1024 + 1) }));
   await assert.rejects(
     musicFind(config, { kind: "album", name: "x" }),
     (e) =>
       e instanceof PlexError &&
-      /ECONNREFUSED/.test(e.message) &&
-      !e.message.includes(FAKE_KEY),
+      e.message === "Plex returned an unexpected response",
   );
+  assert.equal(seen[0]?.destroyed, true);
+});
+
+test("a server that goes quiet is given up on after 10 s, not left hanging", async () => {
+  captureLogs();
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = fakePlex(() => ({ hang: true }));
+  const result = assert.rejects(
+    musicFind(config, { kind: "album", name: "x" }),
+    (e) => e instanceof PlexError && e.message === "Plex unreachable",
+  );
+  mock.timers.tick(10_000);
+  await result;
+  assert.equal(seen[0]?.destroyed, true);
 });
 
 test("with a TLS name, certificate identity is checked against it, not the URL host", async () => {

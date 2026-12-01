@@ -5,6 +5,34 @@ import type { Resolution } from "./resolution.js";
 
 export const ANTHROPIC = "anthropic";
 
+/** The error for a Bifrost failure; the cause is logged where it happened and never reaches the client. */
+export function bifrostUnavailable(): HttpError {
+  return new HttpError(
+    502,
+    "Model gateway unavailable",
+    {},
+    "bifrost_unavailable",
+  );
+}
+
+/**
+ * Re-pins virtual keys after a credential or grant change has committed (each principal's lock is taken
+ * separately).
+ * @throws HttpError 502 `bifrost_unavailable` when Bifrost didn't take the change.
+ */
+export async function repinOrThrow(
+  virtualKeys: { repin(principalIds: readonly string[]): Promise<void> },
+  principalIds: readonly string[],
+): Promise<void> {
+  try {
+    await virtualKeys.repin(principalIds);
+  } catch {
+    // repin logs each failing principal; the caller learns only that Bifrost didn't take the change.
+    log("repin_incomplete", { count: principalIds.length });
+    throw bifrostUnavailable();
+  }
+}
+
 /** A principal's stored virtual key. `value` is decrypted. */
 export interface StoredVirtualKey {
   bifrostVirtualKeyId: string;
