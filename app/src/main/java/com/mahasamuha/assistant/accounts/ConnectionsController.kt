@@ -75,12 +75,12 @@ class ConnectionsController(
         values: Map<String, String>,
         onSaved: () -> Unit,
     ) {
-        val problems = fieldProblems(connector.fields, values)
+        val problems = fieldProblems(connector.fields, values, connector.id)
         if (problems.isNotEmpty()) {
             state = state.copy(error = problems.first())
             return
         }
-        launchCall {
+        launchCall(connector.fields) {
             client.saveCredential(connector.id, fieldsToSend(connector.fields, values))
             onSaved()
             reload()
@@ -122,7 +122,10 @@ class ConnectionsController(
     }
 
     /** UI boundary: runs [block] with the busy flag set and turns its failure into the error message. */
-    private fun launchCall(block: suspend () -> Unit) {
+    private fun launchCall(
+        fields: List<CredentialField> = emptyList(),
+        block: suspend () -> Unit,
+    ) {
         state = state.copy(busy = true, error = null)
         scope.launch {
             try {
@@ -130,7 +133,7 @@ class ConnectionsController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AccountsException) {
-                state = state.copy(error = describeError(e))
+                state = state.copy(error = describeError(e, fields))
             } catch (e: NotSignedInException) {
                 state = state.copy(error = "Not signed in")
             } catch (e: Exception) {

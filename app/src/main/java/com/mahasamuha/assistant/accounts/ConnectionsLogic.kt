@@ -2,6 +2,9 @@ package com.mahasamuha.assistant.accounts
 
 private const val MAX_FIELD_LENGTH = 4_096
 private const val ID_SUFFIX_LENGTH = 6
+private const val ENV_PREFIX = "env."
+private const val ANTHROPIC_KEY_PREFIX = "sk-ant-"
+private const val HTTPS_PREFIX = "https://"
 
 /** "Alex (0b9e12)": the id prefix keeps a display name from passing for someone else's. */
 fun principalLabel(principal: Principal): String = "${principal.displayName ?: "Unnamed user"} (${principal.id.take(ID_SUFFIX_LENGTH)})"
@@ -55,17 +58,38 @@ fun grantWarning(
     "${granteeLabel(grantee)} will use your ${connector.name} key as you. Their requests run on your account, " +
         "and the usage and cost land on it. You can revoke this at any time."
 
-/** What the form needs fixed, one message per problem; empty when [values] can be sent. */
+/** What the form needs fixed, one message per problem; empty when [values] can be sent. Mirrors the server's rules for [connectorId]. */
 fun fieldProblems(
     fields: List<CredentialField>,
     values: Map<String, String>,
+    connectorId: String? = null,
 ): List<String> =
     fields.mapNotNull { field ->
         val value = values[field.name].orEmpty().trim()
         when {
-            field.required && value.isEmpty() -> "${field.label} is required"
-            value.length > MAX_FIELD_LENGTH -> "${field.label} is too long"
-            else -> null
+            field.required && value.isEmpty() -> {
+                "${field.label} is required"
+            }
+
+            value.length > MAX_FIELD_LENGTH -> {
+                "${field.label} is too long"
+            }
+
+            value.startsWith(ENV_PREFIX) -> {
+                "${field.label} can't start with \"$ENV_PREFIX\""
+            }
+
+            value.isNotEmpty() && connectorId == "anthropic" && field.name == "apiKey" && !value.startsWith(ANTHROPIC_KEY_PREFIX) -> {
+                "${field.label} should start with \"$ANTHROPIC_KEY_PREFIX\""
+            }
+
+            value.isNotEmpty() && connectorId == "plex" && field.name == "url" && !value.startsWith(HTTPS_PREFIX, ignoreCase = true) -> {
+                "${field.label} must start with https://"
+            }
+
+            else -> {
+                null
+            }
         }
     }
 
@@ -87,14 +111,25 @@ fun granteeOptions(
     return (listOf(Grantee.Everyone) + overview.principals.map { Grantee.Person(it) }).filter { it !in granted }
 }
 
-/** A short message for a failed call, chosen by `reason` and never by the server's text. */
-fun describeError(e: AccountsException): String =
+/**
+ * A short message for a failed call, chosen by `reason` and never by the server's text. For `invalid_fields` the
+ * server's message names the rejected field; [fields] (the connector's) turns that into its label.
+ */
+fun describeError(
+    e: AccountsException,
+    fields: List<CredentialField> = emptyList(),
+): String =
     when (e.reason) {
         "accounts_unavailable" -> "Server unavailable, try again"
         "unreachable" -> "Can't reach the server"
         "unauthorized" -> "Sign in again"
         "rate_limited" -> "Too many requests, try again shortly"
-        "invalid_fields" -> "The server rejected those values"
+        "invalid_fields" -> invalidFieldsMessage(e.message, fields)
+        "invalid_body" -> "The request was malformed"
+        "payload_too_large" -> "That's too large to send"
+        "wrong_auth_kind" -> "That connector doesn't take a key"
+        "connector_unavailable" -> "That connector isn't set up on the server"
+        "identity_provider_unavailable" -> "Sign-in service unavailable, try again"
         "no_credential" -> "There's nothing to change here"
         "not_shareable" -> "This connector can't be shared"
         "invalid_grantee" -> "That person isn't available"
@@ -102,3 +137,11 @@ fun describeError(e: AccountsException): String =
         "unknown_connector", "not_found" -> "That no longer exists"
         else -> if (e.status >= 500) "Server error, try again" else "Request failed (${e.status})"
     }
+
+private fun invalidFieldsMessage(
+    serverMessage: String?,
+    fields: List<CredentialField>,
+): String {
+    val named = serverMessage?.let { text -> fields.firstOrNull { Regex("\\b${Regex.escape(it.name)}\\b").containsMatchIn(text) } }
+    return if (named != null) "Check the ${named.label} field" else "Some fields are invalid"
+}

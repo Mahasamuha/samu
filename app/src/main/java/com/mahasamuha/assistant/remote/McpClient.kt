@@ -4,9 +4,8 @@ import android.net.Uri
 import com.mahasamuha.assistant.auth.AuthManager
 import com.mahasamuha.assistant.llm.ToolAnnotations
 import com.mahasamuha.assistant.llm.ToolDefinition
-import com.mahasamuha.assistant.net.disconnectingOnCancel
-import com.mahasamuha.assistant.net.openConnection
-import com.mahasamuha.assistant.net.writeJson
+import com.mahasamuha.assistant.net.callJson
+import com.mahasamuha.assistant.net.gatewayBase
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -65,39 +64,30 @@ class McpClient(
         params: JSONObject,
         maxBytes: Int = MAX_RESPONSE_BYTES,
     ): JSONObject {
-        val token = auth.freshAccessToken()
         val body =
             JSONObject()
                 .put("jsonrpc", "2.0")
                 .put("id", ids.incrementAndGet())
                 .put("method", method)
                 .put("params", params)
-        // v1 uses the first gateway; the list leaves room for a fallback.
-        val connection =
-            openConnection(
-                "${gateways().first()}/mcp",
-                method = "POST",
-                readTimeoutMs = 30_000,
-                bearerToken = token,
-                headers = mapOf("accept" to "application/json, text/event-stream", "mcp-protocol-version" to PROTOCOL_VERSION),
-            )
-        val response =
-            disconnectingOnCancel(connection) {
-                try {
-                    connection.writeJson(body)
-                    val status = connection.responseCode
-                    if (status != HttpURLConnection.HTTP_OK) throw McpException("MCP $method returned $status")
-                    // Capped: a tool result goes to the model, so an oversized one costs tokens on every later round.
-                    val bytes = connection.inputStream.use { it.readNBytes(maxBytes + 1) }
-                    if (bytes.size > maxBytes) throw McpException("MCP $method response is over $maxBytes bytes")
-                    bytes.toString(Charsets.UTF_8)
-                } catch (e: IOException) {
-                    throw McpException("MCP $method failed", e)
-                } finally {
-                    connection.disconnect()
-                }
+        val reply =
+            try {
+                callJson(
+                    "POST",
+                    "${gatewayBase(gateways)}/mcp",
+                    auth.freshAccessToken(),
+                    body,
+                    maxBytes,
+                    readTimeoutMs = 30_000,
+                    headers = mapOf("accept" to "application/json, text/event-stream", "mcp-protocol-version" to PROTOCOL_VERSION),
+                )
+            } catch (e: IOException) {
+                throw McpException("MCP $method failed", e)
             }
-        return rpcResult(method, JSONObject(response))
+        if (reply.status != HttpURLConnection.HTTP_OK) throw McpException("MCP $method returned ${reply.status}")
+        // Capped: a tool result goes to the model, so an oversized one costs tokens on every later round.
+        if (reply.truncated) throw McpException("MCP $method response is over $maxBytes bytes")
+        return rpcResult(method, JSONObject(reply.text))
     }
 
     private companion object {

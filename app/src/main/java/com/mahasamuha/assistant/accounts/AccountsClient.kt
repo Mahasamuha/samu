@@ -1,9 +1,6 @@
 package com.mahasamuha.assistant.accounts
 
-import com.mahasamuha.assistant.net.disconnectingAfter
-import com.mahasamuha.assistant.net.disconnectingOnCancel
-import com.mahasamuha.assistant.net.openConnection
-import com.mahasamuha.assistant.net.writeJson
+import com.mahasamuha.assistant.net.callJson
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
@@ -116,30 +113,23 @@ class AccountsClient(
         path: String,
         body: JSONObject? = null,
     ): JSONObject {
-        val token = accessToken()
-        val connection =
-            openConnection(
-                "${baseUrl()}$path",
-                method = method,
-                readTimeoutMs = READ_TIMEOUT_MS,
-                bearerToken = token,
-                headers = mapOf("accept" to "application/json"),
-            )
-        return disconnectingOnCancel(connection) {
-            connection.disconnectingAfter { c ->
-                try {
-                    body?.let(c::writeJson)
-                    val status = c.responseCode
-                    val stream = if (status in 200..299) c.inputStream else c.errorStream
-                    val text = stream?.use { it.readNBytes(MAX_RESPONSE_BYTES) }?.toString(Charsets.UTF_8).orEmpty()
-                    if (status !in 200..299) throw parseError(status, text)
-                    if (text.isBlank()) JSONObject() else JSONObject(text)
-                } catch (e: IOException) {
-                    throw AccountsException(0, "unreachable", "Couldn't reach the server", e)
-                } catch (e: JSONException) {
-                    throw AccountsException(0, "bad_response", "The server sent an unreadable answer", e)
-                }
-            }
+        try {
+            val reply =
+                callJson(
+                    method,
+                    "${baseUrl()}$path",
+                    accessToken(),
+                    body,
+                    MAX_RESPONSE_BYTES,
+                    READ_TIMEOUT_MS,
+                    mapOf("accept" to "application/json"),
+                )
+            if (!reply.ok) throw parseError(reply.status, reply.text)
+            return if (reply.text.isBlank()) JSONObject() else JSONObject(reply.text)
+        } catch (e: IOException) {
+            throw AccountsException(0, "unreachable", "Couldn't reach the server", e)
+        } catch (e: JSONException) {
+            throw AccountsException(0, "bad_response", "The server sent an unreadable answer", e)
         }
     }
 

@@ -90,6 +90,20 @@ class ToolRegistryTest {
     }
 
     @Test
+    fun anActionFailureCarryingOutsideTextMakesLaterAnnouncementsAsks() {
+        val registry =
+            ToolRegistry(
+                listOf(
+                    FakeActionTool("play_music", announce, prepareFails = OutsideContentException("Closest: x")),
+                    FakeActionTool("place_call", announce),
+                ),
+            )
+        execute(registry, "play_music")
+        execute(registry, "place_call")
+        assertTrue(confirmer.asked.single() is Confirmation.Ask)
+    }
+
+    @Test
     fun smsIsAlwaysAsked() {
         val ask = Confirmation.Ask("Text Sam Lee: Running late. Send it?")
         val tool = FakeActionTool("send_sms", ask)

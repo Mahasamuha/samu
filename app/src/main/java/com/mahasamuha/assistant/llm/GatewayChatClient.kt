@@ -4,6 +4,7 @@ import android.net.Uri
 import android.util.Log
 import com.mahasamuha.assistant.BuildConfig
 import com.mahasamuha.assistant.auth.AuthManager
+import com.mahasamuha.assistant.net.gatewayBase
 import com.mahasamuha.assistant.net.openConnection
 import com.mahasamuha.assistant.net.writeJson
 import com.mahasamuha.assistant.voice.TAG
@@ -36,10 +37,9 @@ class GatewayChatClient(
     ): Flow<ChatEvent> =
         callbackFlow {
             val token = auth.freshAccessToken()
-            // v1 uses the first gateway; the list leaves room for a fallback.
             val connection =
                 openConnection(
-                    "${gateways().first()}/v1/responses",
+                    "${gatewayBase(gateways)}/v1/responses",
                     method = "POST",
                     readTimeoutMs = 60_000,
                     bearerToken = token,
@@ -77,8 +77,6 @@ class GatewayChatClient(
                         close(errorFor(status))
                         return@launch
                     }
-                    // Items are collected as each one finishes: in a streamed search, the LLM gateway's final
-                    // response.completed omits the web_search_call items (docs/phase3-notes.md).
                     // Items are collected as each one finishes rather than from response.completed, which the LLM
                     // gateway has been seen to leave incomplete in a stream (docs/phase3-notes.md).
                     val items = mutableListOf<JSONObject>()

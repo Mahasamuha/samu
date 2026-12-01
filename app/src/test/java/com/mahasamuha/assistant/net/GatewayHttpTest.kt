@@ -153,4 +153,39 @@ class GatewayHttpTest {
         }
         assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", System.nanoTime() - started < 5_000_000_000)
     }
+
+    @Test
+    fun callJsonReturnsStatusAndBodySendingTokenAndJson() {
+        var auth: String? = null
+        var received: String? = null
+        start { exchange ->
+            auth = exchange.requestHeaders.getFirst("authorization")
+            received = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
+            exchange.reply(200, """{"ok":true}""")
+        }
+        val reply = runBlocking { callJson("POST", url("/x"), "tok", JSONObject().put("a", 1), 1024, 5_000) }
+        assertEquals(200, reply.status)
+        assertTrue(reply.ok)
+        assertEquals("""{"ok":true}""", reply.text)
+        assertFalse(reply.truncated)
+        assertEquals("Bearer tok", auth)
+        assertEquals("""{"a":1}""", received)
+    }
+
+    @Test
+    fun callJsonReadsTheErrorBodyOnNon2xx() {
+        start { it.reply(409, """{"error":"x"}""") }
+        val reply = runBlocking { callJson("GET", url("/x"), "tok", null, 1024, 5_000) }
+        assertEquals(409, reply.status)
+        assertFalse(reply.ok)
+        assertEquals("""{"error":"x"}""", reply.text)
+    }
+
+    @Test
+    fun callJsonCapsTheBodyAndSaysSo() {
+        start { it.reply(200, "x".repeat(100)) }
+        val reply = runBlocking { callJson("GET", url("/x"), "tok", null, 10, 5_000) }
+        assertEquals("x".repeat(10), reply.text)
+        assertTrue(reply.truncated)
+    }
 }

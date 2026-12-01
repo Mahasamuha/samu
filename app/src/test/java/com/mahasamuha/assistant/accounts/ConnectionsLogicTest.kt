@@ -106,4 +106,35 @@ class ConnectionsLogicTest {
         assertEquals("Server error, try again", describeError(AccountsException(500, null, "x")))
         assertEquals("Request failed (418)", describeError(AccountsException(418, null, "x")))
     }
+
+    @Test
+    fun newErrorReasonsHaveTheirOwnWording() {
+        listOf("invalid_body", "payload_too_large", "wrong_auth_kind", "connector_unavailable", "identity_provider_unavailable")
+            .forEach { reason ->
+                val text = describeError(AccountsException(400, reason, "x"))
+                assertFalse(reason, text.startsWith("Request failed"))
+            }
+    }
+
+    @Test
+    fun invalidFieldsNamesTheFieldByLabelWhenItCanMatchOne() {
+        val fields = listOf(CredentialField("url", "Server URL", secret = false, required = true))
+        val e = AccountsException(400, "invalid_fields", "Field url must be https")
+        assertEquals("Check the Server URL field", describeError(e, fields))
+        assertEquals("Some fields are invalid", describeError(e))
+        assertEquals("Some fields are invalid", describeError(AccountsException(400, "invalid_fields", "Field zzz bad"), fields))
+    }
+
+    @Test
+    fun mirrorsServerRulesLocally() {
+        val key = listOf(CredentialField("apiKey", "API key", secret = true, required = true))
+        assertEquals(listOf("API key should start with \"sk-ant-\""), fieldProblems(key, mapOf("apiKey" to "abc"), "anthropic"))
+        assertTrue(fieldProblems(key, mapOf("apiKey" to "sk-ant-xyz"), "anthropic").isEmpty())
+        assertTrue(fieldProblems(key, mapOf("apiKey" to "abc"), "brave").isEmpty())
+        assertEquals(listOf("API key can't start with \"env.\""), fieldProblems(key, mapOf("apiKey" to "env.FOO"), "brave"))
+
+        val plex = listOf(CredentialField("url", "Server URL", secret = false, required = true))
+        assertEquals(listOf("Server URL must start with https://"), fieldProblems(plex, mapOf("url" to "http://plex"), "plex"))
+        assertTrue(fieldProblems(plex, mapOf("url" to "https://plex"), "plex").isEmpty())
+    }
 }

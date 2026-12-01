@@ -6,6 +6,7 @@ import com.mahasamuha.assistant.llm.ToolDefinition
 import com.mahasamuha.assistant.remote.McpClient
 import com.mahasamuha.assistant.tools.ActionTool
 import com.mahasamuha.assistant.tools.Confirmation
+import com.mahasamuha.assistant.tools.OutsideContentException
 import com.mahasamuha.assistant.tools.PendingAction
 import com.mahasamuha.assistant.tools.objectSchema
 import com.mahasamuha.assistant.voice.TAG
@@ -151,7 +152,8 @@ class PlayMusicTool(
             }
 
             "not_found" -> {
-                throw IllegalArgumentException(
+                // The suggestions are library text from the server and reach the model in this error.
+                throw OutsideContentException(
                     "Nothing called $name in the library. Closest: " + suggestions(json.optJSONArray("suggestions")),
                 )
             }

@@ -1,5 +1,6 @@
 package com.mahasamuha.assistant.net
 
+import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -71,3 +72,42 @@ internal suspend fun <T> disconnectingOnCancel(
             throw e
         }
     }
+
+/** The base URL requests go to. v1 uses the first gateway; the list leaves room for a fallback. */
+internal fun gatewayBase(gateways: () -> List<Uri>): String = gateways().first().toString()
+
+/** A finished non-streaming exchange. [text] holds at most the requested number of bytes; [truncated] says there was more. */
+internal class HttpReply(
+    val status: Int,
+    val text: String,
+    val truncated: Boolean,
+) {
+    val ok get() = status in 200..299
+}
+
+/**
+ * One non-streaming JSON exchange: sends [body] (if any), reads the status and a body capped at [maxBytes]
+ * (the error body on a non-2xx status), and always disconnects, at once on cancellation. Throws
+ * [java.io.IOException] when the server can't be reached. The caller maps the status; never log [HttpReply.text].
+ */
+internal suspend fun callJson(
+    method: String,
+    url: String,
+    bearerToken: String,
+    body: JSONObject?,
+    maxBytes: Int,
+    readTimeoutMs: Int,
+    headers: Map<String, String> = emptyMap(),
+): HttpReply {
+    val connection = openConnection(url, method, readTimeoutMs, bearerToken, headers)
+    return disconnectingOnCancel(connection) {
+        connection.disconnectingAfter { c ->
+            body?.let(c::writeJson)
+            val status = c.responseCode
+            val stream = if (status in 200..299) c.inputStream else c.errorStream
+            val bytes = stream?.use { it.readNBytes(maxBytes + 1) } ?: ByteArray(0)
+            val kept = minOf(bytes.size, maxBytes)
+            HttpReply(status, String(bytes, 0, kept, Charsets.UTF_8), truncated = bytes.size > maxBytes)
+        }
+    }
+}

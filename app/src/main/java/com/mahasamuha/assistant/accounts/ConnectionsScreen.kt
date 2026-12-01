@@ -13,11 +13,9 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,6 +32,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.mahasamuha.assistant.ui.AppTheme
 import com.mahasamuha.assistant.ui.AppType
+import com.mahasamuha.assistant.ui.ConfirmDialog
 import com.mahasamuha.assistant.ui.GhostButton
 import com.mahasamuha.assistant.ui.Hairline
 import com.mahasamuha.assistant.ui.MonoLabel
@@ -189,17 +188,15 @@ private fun ConnectorDetail(
     }
 
     if (confirmRemove) {
-        AlertDialog(
-            onDismissRequest = { confirmRemove = false },
-            title = { Text("Remove your ${connector.name} key?") },
-            text = { Text("It's deleted from the server, and anyone you shared it with loses access.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmRemove = false
-                    controller.remove(connector)
-                }) { Text("Remove") }
+        ConfirmDialog(
+            title = "Remove your ${connector.name} key?",
+            text = "It's deleted from the server, and anyone you shared it with loses access.",
+            confirmLabel = "Remove",
+            onConfirm = {
+                confirmRemove = false
+                controller.remove(connector)
             },
-            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
+            onDismiss = { confirmRemove = false },
         )
     }
 }
@@ -253,18 +250,16 @@ private fun ShareScreen(
     if (choice != null) PrimaryButton("share…", { confirming = true })
 
     if (confirming && choice != null) {
-        AlertDialog(
-            onDismissRequest = { confirming = false },
-            title = { Text("Share ${connector.name}?") },
-            text = { Text(grantWarning(choice, connector)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirming = false
-                    picked = null
-                    controller.share(connector, choice)
-                }) { Text("Share") }
+        ConfirmDialog(
+            title = "Share ${connector.name}?",
+            text = grantWarning(choice, connector),
+            confirmLabel = "Share",
+            onConfirm = {
+                confirming = false
+                picked = null
+                controller.share(connector, choice)
             },
-            dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
+            onDismiss = { confirming = false },
         )
     }
 }
