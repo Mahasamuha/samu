@@ -213,9 +213,16 @@ private fun inputItems(message: ChatMessage): List<JSONObject> =
 internal fun errorFor(status: Int): ChatException =
     when (status) {
         401 -> ChatException.Unauthorized()
+
         402 -> ChatException.BudgetExceeded()
+
+        // reason no_model_access; the gateway sends no other 403 on this route
+        403 -> ChatException.NoModelAccess()
+
         429 -> ChatException.RateLimited()
+
         in 400..499 -> ChatException.Rejected(status)
+
         else -> ChatException.Unavailable("Gateway returned $status")
     }
 
