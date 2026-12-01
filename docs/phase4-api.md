@@ -94,6 +94,7 @@ Request:
 ```
 
 - Field names come from the catalog (§5). Unknown or missing required fields: 400 `invalid_fields` (message names the field, never echoes a value). Values are strings, trimmed, at most 4,096 characters each.
+- Also 400 `invalid_fields`: any value starting with `env.` (Bifrost resolves such a value from its own environment, so a stored `anthropic.apiKey` of `env.ANTHROPIC_API_KEY` would be replaced by whatever key is in Bifrost's environment); `anthropic.apiKey` not matching `sk-ant-…`; and a plex `url` that isn't https, carries credentials, a query or a path, or points at a loopback or link-local address (private LAN addresses are allowed).
 - Connector not `api_key`: 409 `wrong_auth_kind`. Unknown connector: 404 `unknown_connector`.
 - Keys are not tested against the provider in phase 4. A wrong key shows up on first use.
 - `anthropic` only: accounts creates or replaces the Bifrost provider key and re-pins every affected virtual key (§4) before responding.
@@ -132,7 +133,7 @@ Removes the principal's own API key (and its grants, by cascade) or OAuth connec
 
 Request: `{ "connector": "brave", "grantee": "<principal id>" }`, or `"grantee": "everyone"` for a wildcard.
 
-- No own credential for the connector: 404 `no_credential`. Not an API-key connector: 409 `not_shareable`. Grantee unknown or the caller: 400 `invalid_grantee`. Already granted: 409 `grant_exists`. `connector` or `grantee` missing or not a string: 400 `invalid_body`.
+- Checks run in this order, and the first failure answers: 400 `invalid_body` (`connector` or `grantee` missing or not a string) → 404 `unknown_connector` → 409 `not_shareable` (not an API-key connector) → 404 `no_credential` (no own credential for the connector) → 400 `invalid_grantee` (grantee unknown or the caller) → 409 `grant_exists`.
 - `anthropic`: affected VKs are re-pinned before responding.
 - Response 201: the grant, in the `GET /grants` shape.
 
@@ -210,7 +211,7 @@ MCP calls carry the MCP service token and the internal token MCP received from t
 |---|---|
 | `POST /internal/resolve` | Credentials for this request's tools |
 | `GET /internal/signing-keys` | Public keys for verifying internal tokens (§3.3). No internal token needed |
-| `POST /internal/connections/{connector}/needs-reconnect` | The upstream rejected the principal's token; mark their connection. Response 204 |
+| `POST /internal/connections/{connector}/needs-reconnect` | The upstream rejected the principal's token; mark their connection. Response 204. Implemented in WP-7; until then accounts answers 404 `no_credential` |
 
 `POST /internal/resolve` request:
 
@@ -218,7 +219,7 @@ MCP calls carry the MCP service token and the internal token MCP received from t
 { "connectors": ["brave"] }
 ```
 
-`connectors` is optional. Omitted means every connector with `target: "mcp"` (§5). The MCP service passes the single connector it needs for a `tools/call` and omits the list for `tools/list` and `resources/read`. `target: "llm"` connectors (`anthropic`) are never returned here, even when named.
+`connectors` is optional. Omitted means every connector with `target: "mcp"` (§5). The MCP service passes the single connector it needs for a `tools/call`, omits the list for `tools/list` and `resources/read` (those resolve all), and doesn't call resolve at all for `initialize`, `ping` and `notifications/*`. `target: "llm"` connectors (`anthropic`) are never returned here, even when named.
 
 Response 200. Connectors that don't resolve, or whose OAuth refresh failed, are left out:
 
@@ -291,6 +292,8 @@ Lives in `accounts/src/catalog.ts`. A catalog change is a reviewed code change. 
 | `get_weather` | `pirate_weather` |
 | `music_find` | `plex` |
 
+Tool annotations: `music_find` is `openWorldHint: true` (Plex titles are server-supplied content). The phone doesn't offer `music_find` to the model; `play_music` calls it itself, so the annotation has no effect there. What counts on the phone: when the lookup finds nothing, `play_music` passes the server's suggestions to the model and marks the session as having read outside content (plan §2), so a later call confirms. A found title stays on the phone (the spoken report is built there).
+
 Upstream tools are namespaced `<connector>__<tool>` (e.g. `constellation__read_file`).
 
 ```ts
@@ -334,7 +337,7 @@ Initial entries:
 | `payload_too_large` | 413 | all with bodies | |
 | `invalid_body` | 400 | all with bodies | Not a JSON object |
 | `no_model_access` | 403 | `/v1/responses`, `/internal/virtual-key` | No Anthropic credential resolves. Spoken: "You don't have access to the assistant's language model yet." |
-| `unknown_connector` | 404 | credential and connect routes | |
+| `unknown_connector` | 404 | credential and connect routes, `POST /grants` | |
 | `invalid_fields` | 400 | `PUT /credentials` | |
 | `wrong_auth_kind` | 409 | `PUT /credentials`, connect start | |
 | `no_credential` | 404 | `DELETE /credentials`, `POST /grants` | |
@@ -443,16 +446,16 @@ Expired rows are deleted on startup and hourly.
 
 ### Encryption
 
-AES-256-GCM with a random 96-bit nonce. The associated data is `<table>|<row owner principal id>|<connector id or "">`, so a ciphertext copied to another row, or another table, fails to decrypt. `ACCOUNTS_MASTER_KEY` holds the current key (base64, 32 bytes) and `ACCOUNTS_MASTER_KEY_VERSION` its version. Rotation: start with the new key and version (the old version + 1) plus the old key as `ACCOUNTS_MASTER_KEY_PREVIOUS`, whose version is taken to be the current one minus 1; a CLI command (`keys:reencrypt`, planned, not yet built) re-encrypts the remaining rows, after which the old key is removed.
+AES-256-GCM with a random 96-bit nonce. The associated data is `<table>|<row owner principal id>|<connector id or "">`, so a ciphertext copied to another row, or another table, fails to decrypt. `ACCOUNTS_MASTER_KEY` holds the current key (base64, 32 bytes) and `ACCOUNTS_MASTER_KEY_VERSION` its version. Rotation: start with the new key and version (the old version + 1) plus the old key as `ACCOUNTS_MASTER_KEY_PREVIOUS`, whose version is taken to be the current one minus 1; a CLI command (`keys:reencrypt`, §7) re-encrypts the remaining rows, after which the old key is removed.
 
 ## 9. Configuration
 
 Placeholders go in `deploy/*.env.example`; real values stay in `deploy/local/`.
 
-**Gateway** (added): `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`, `PUBLIC_BASE_URL`, `APP_CONNECT_REDIRECT` (default above), `RATE_LIMIT_WRITE_PER_MINUTE`, `RATE_LIMIT_WRITE_BURST`, `LOG_BODY_SUBJECTS` (subjects whose bodies may be logged, comma-separated; unset logs none, debug mode included). Removed in WP-2: `UPSTREAM_VIRTUAL_KEY`.
+**Gateway** (added): `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`, `PUBLIC_BASE_URL` and `APP_CONNECT_REDIRECT` (default above; both WP-6, not read yet), `RATE_LIMIT_WRITE_PER_MINUTE`, `RATE_LIMIT_WRITE_BURST`, `LOG_BODY_SUBJECTS` (subjects whose bodies may be logged, comma-separated; unset logs none, debug mode included). Removed in WP-2: `UPSTREAM_VIRTUAL_KEY`.
 
 **Accounts**: `PORT`, `DATABASE_HOST`, `DATABASE_PORT` (default 5432), `DATABASE_USER`, `DATABASE_NAME`, `DATABASE_PASSWORD_FILE` (a compose secret shared with Postgres, read per connection), `ACCOUNTS_MASTER_KEY`, `ACCOUNTS_MASTER_KEY_VERSION`, `ACCOUNTS_MASTER_KEY_PREVIOUS` (rotation only), `ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN`, `ISSUER_URL`, `JWKS_URL` (optional), `AUDIENCE`, `PUBLIC_BASE_URL`, `BIFROST_ADMIN_URL`, `BIFROST_ADMIN_USER`, `BIFROST_ADMIN_PASSWORD` (from `local/bifrost-admin.env`, an env file shared with Bifrost, whose `auth_config` reads it as `env.BIFROST_ADMIN_PASSWORD`; Bifrost can't read a secret file), `DEFAULT_BUDGET_USD`, `DEFAULT_BUDGET_RESET`, `ALLOWED_MODELS`, `DATABASE_POOL_MAX` (optional, default 10), `CONSTELLATION_MCP_URL` (optional), plus the `SEED_*` values while seeding.
 
-`PUBLIC_BASE_URL` and `CONSTELLATION_MCP_URL` must be https.
+`PUBLIC_BASE_URL` and `CONSTELLATION_MCP_URL` must be https. Accounts already requires `PUBLIC_BASE_URL` at startup (any https placeholder works until WP-6 uses it).
 
 **MCP** (added): `ACCOUNTS_URL`, `ACCOUNTS_MCP_TOKEN`. No identity-provider settings: MCP verifies only internal tokens. Removed after the WP-3 import is verified: `BRAVE_API_KEY`, `PIRATE_WEATHER_API_KEY`, `PLEX_*`.

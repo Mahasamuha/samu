@@ -1,6 +1,6 @@
 # Phase 4 — Principals, credentials, and connectors (plan)
 
-Status: started 2026-11-30. WP-K (kickoff docs), WP-1 (accounts scaffold), WP-2 (per-person virtual keys), V1 and V2 are done; WP-3 is next, after a review-fix round (hardening, a Bifrost filter proxy, a shared server package). Planned 2026-10-31; revised at kickoff with the review in `docs/phase4-implementation.md`. Builds on phase 3.5 (`docs/phase3.5-plan.md`, done). Work packages: `docs/phase4-implementation.md`. Routes, payloads, errors and schema: `docs/phase4-api.md`, which wins over this file on details.
+Status: started 2026-11-30. WP-K (kickoff docs), WP-1 (accounts scaffold), WP-2 (per-person virtual keys), V1 and V2 are done; WP-3, WP-4 and WP-5 are built (WP-3 after a review-fix round: hardening, a Bifrost filter proxy, a shared server package); WP-6 is next. Planned 2026-10-31; revised at kickoff with the review in `docs/phase4-implementation.md`. Builds on phase 3.5 (`docs/phase3.5-plan.md`, done). Work packages: `docs/phase4-implementation.md`. Routes, payloads, errors and schema: `docs/phase4-api.md`, which wins over this file on details.
 
 ## 1. Goal
 

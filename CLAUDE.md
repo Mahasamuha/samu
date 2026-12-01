@@ -61,7 +61,7 @@ No infrastructure specifics go into tracked files or commit messages. This cover
 **TypeScript (gateway)**
 - Strict mode, ESM, async/await, pnpm.
 - Keep dependencies minimal. Suggested: `jose` for JWT/JWKS (`createRemoteJWKSet` + `jwtVerify`), and Node's built-in `fetch` or `undici` for upstream streaming. Pick a small HTTP layer (plain `node:http` or Hono); no Express middleware sprawl.
-- State is limited to the in-memory rate limiters, the debug-logging toggle, and a 60 s per-subject virtual-key cache. All may reset on restart.
+- State is limited to the in-memory rate limiters, the debug-logging toggle, a 60 s per-subject virtual-key cache, and a per-subject internal-token cache (until 10 s before expiry). All may reset on restart.
 - Config comes entirely from env: `ISSUER_URL`, `JWKS_URL` (optional, discovered from the issuer if absent), `AUDIENCE`, `UPSTREAM_URL`, `MCP_URL`, `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`, `RATE_LIMIT_*` (including `RATE_LIMIT_WRITE_PER_MINUTE` and `RATE_LIMIT_WRITE_BURST` for credential writes), `LOG_BODY_RETENTION`, `LOG_BODY_SUBJECTS`, `PORT` (phase 4 removed `UPSTREAM_VIRTUAL_KEY`; later additions in `docs/phase4-api.md` §9).
 
 **Kotlin (app)**

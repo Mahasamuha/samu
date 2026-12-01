@@ -122,3 +122,18 @@ Findings:
 - **The panel kept a conversation across hide/show** (lock, back, home) and so across a sign-out and another person's sign-in, sending the earlier history to the model under the new token. Fixed by finishing the session on hide (04be8e0); checked on the 6a for lock and back: `onHide` is followed by `onDestroy` within a few ms and the next open has a new session id and an empty panel. A short resume window stays an open question (plan §6) with the conditions it must meet.
 
 Not covered: the swipe-home gesture and a timer's spoken report after the session fix; predictive back through the nested connections screens; a Bifrost failure during an Anthropic grant change (unit tests only); the Pixel 8.
+
+## Review pass (2026-11-30)
+
+Three reviews of the WP-3 to WP-5 work found:
+
+- Accounts' database login was a Postgres superuser. Fixed: a `postgres` superuser used only by an init script, and an unprivileged `accounts` role that owns its database.
+- No container resource limits. Fixed for the gateway, MCP, accounts and the filter; Bifrost and Postgres left unlimited until usage is measured.
+- A credential value starting with `env.` could make Bifrost resolve a key from its own environment. Fixed by rejecting such values in `PUT /credentials`.
+- Plex URLs were unvalidated and responses uncapped. Fixed: https-only URL rules and a response cap.
+- A wildcard grant of a content-bearing connector could feed one person's content to others. Mitigated: Plex suggestions that `play_music` passes to the model mark the session as having read outside content, so calls confirm; a found title stays on the phone. `music_find` is also annotated `openWorldHint: true`, which matters only to a client that offers it to the model.
+- Smaller contract and README mismatches (grant validation order, interim `no_model_access` state, MCP resolve calls), corrected in `docs/phase4-api.md` and `deploy/README.md`.
+
+Confirmed on the dev Bifrost: a provider key created through the admin API with the value `env.ANTHROPIC_API_KEY` was stored as an env reference and resolved to the real key. The probe key was deleted.
+
+Check results: server-kit 75, gateway 87, MCP 94 and accounts 223 tests pass, with typecheck, oxlint and Prettier clean; app ktlint, unit tests and debug build pass. On the dev stack, rebuilt with a fresh `accounts-db` volume: the init script created the `accounts` role (not superuser, no CREATEDB or CREATEROLE) owning the `accounts` database, migrations ran under it, and the memory and PID limits are in force. In the running accounts image, `validateFields` rejects `env.` values in any case, a non-`sk-ant-` Anthropic key, and Plex URLs on IPv4-mapped loopback, link-local or plain http (400 `invalid_fields`, field named, value not echoed), and accepts an https LAN address.
