@@ -32,12 +32,29 @@ Secrets stay in the env files, except the two database passwords, which are comp
 
 Compose bind-mounts a secret file with its host permissions, and the containers read them as different users (Postgres as `postgres`, accounts as `node`), so both files must be world-readable (`chmod 644`). Protect it on the host with the directory instead: `chmod 700 local`.
 
+### Placing the files on the server
+
+The server needs this layout, with tracked files next to `compose.yaml` and only the gitignored real copies in `local/`:
+
+```
+compose.yaml  compose.proxy-network.yaml  compose.admin.yaml  .env
+bifrost-filter/nginx.conf
+postgres-init/01-accounts-role.sh
+local/  (gateway.env, mcp.env, accounts.env, bifrost.env, bifrost-admin.env, bifrost-config.json,
+         postgres-password, postgres-admin-password)
+```
+
+- **Names must match exactly.** When a bind-mount source is missing, Docker creates an empty directory in its place instead of failing. A misplaced `nginx.conf` shows up as a "mount a directory onto a file" error; a misnamed `postgres-init/` fails silently, and Postgres initializes without the `accounts` role.
+- **Tracked files must be readable by the container users.** Directories `755` and files `644` (`local/` itself stays `700`). A host with a restrictive umask (`077`) creates directories the containers can't read: Postgres logs `can't open '/docker-entrypoint-initdb.d/': Permission denied`.
+- **Init scripts run once.** Postgres runs `postgres-init/` only on an empty data volume, so after a failed first start, restarting doesn't help: fix the files, then `docker compose rm -sf postgres accounts && docker volume rm <project>_accounts-db` (only while it holds nothing) and start again. Check with `docker compose exec postgres psql -U accounts -d accounts -c '\du'`.
+- **After changing `COMPOSE_FILE`, recreate.** `up -d` doesn't recreate a running container when only the list of compose files changed. If the gateway still publishes a host port with the proxy override in use, `docker compose up -d --force-recreate gateway`; the `com.docker.compose.project.config_files` label on the container shows which files it was created from.
+
 ## Setup
 
 1. Copy each example to its real location and fill in the placeholders. Generate the Bifrost admin password (`openssl rand -hex 24`), the accounts master key (`openssl rand -base64 32`), the two database passwords (`openssl rand -hex 24 > local/postgres-password` for the `accounts` role and `openssl rand -hex 24 > local/postgres-admin-password` for the superuser, then `chmod 644` both; see above for why) and the service tokens (`openssl rand -hex 32` each; the gateway's goes in both `gateway.env` and `accounts.env`, the MCP server's in both `mcp.env` and `accounts.env`). Use the same admin user name in `accounts.env` (`BIFROST_ADMIN_USER`) and in the Bifrost config (`admin_username`).
 2. In `local/bifrost-config.json`, set the admin user name. A new install needs neither `providers.anthropic.keys` nor `governance.virtual_keys`/`budgets` there: people's keys are added through accounts (their Anthropic key and budget come with the credential and `DEFAULT_BUDGET_USD`). It does need the provider itself, as `"providers": {"anthropic": {"keys": []}}`: on a Bifrost with no `anthropic` provider, creating a provider key or a virtual key fails (`docs/phase4-notes.md`). Only an existing install that still defines them follows the migration below.
 3. Set a spend limit on the Anthropic Console workspace too, as a backstop.
-4. Start the stack. The first start creates the database: Postgres runs `postgres-init/01-accounts-role.sh`, which makes the `accounts` login role (no superuser, no create-database or create-role rights) and the `accounts` database it owns, so the service can run its own migrations. Init scripts run only on an empty data volume. The accounts database doesn't exist yet on the home server, so this just works there; an existing dev volume from before this change must be recreated (`docker compose down -v` deletes the data) or the role created by hand. The gateway, MCP and accounts images come from Docker Hub (`mahasamuha/samu-gateway`, `mahasamuha/samu-mcp`, `mahasamuha/samu-accounts`), published by `.github/workflows/images.yml` on every push to `main`; only the `deploy/` directory is needed on the server:
+4. Start the stack. The first start creates the database: Postgres runs `postgres-init/01-accounts-role.sh`, which makes the `accounts` login role (no superuser, no create-database or create-role rights) and the `accounts` database it owns, so the service can run its own migrations. Init scripts run only on an empty data volume (see "Placing the files on the server" if the role is missing after a first start). The gateway, MCP and accounts images come from Docker Hub (`mahasamuha/samu-gateway`, `mahasamuha/samu-mcp`, `mahasamuha/samu-accounts`), published by `.github/workflows/images.yml` on every push to `main`; only the `deploy/` directory is needed on the server, laid out as in "Placing the files on the server":
    ```sh
    docker compose pull && docker compose up -d
    ```
@@ -99,12 +116,24 @@ Moves the one existing person's key and budget from the Bifrost config into the 
 1. Create `local/bifrost-admin.env` from `bifrost-admin.env.example`. Add `BIFROST_ADMIN_USER` to `local/accounts.env` and the matching `governance.auth_config` block (`is_enabled`, `admin_username`, `admin_password: "env.BIFROST_ADMIN_PASSWORD"`) to `local/bifrost-config.json`, as in `bifrost/config.example.json`. Bifrost's dashboard now asks for this login.
 2. In `local/gateway.env`, remove `UPSTREAM_VIRTUAL_KEY` and add `ACCOUNTS_GATEWAY_TOKEN` (the same value as in `accounts.env`). Set `LOG_BODY_SUBJECTS` to the owner's subject if you want bodies logged (otherwise none are).
 3. `docker compose pull && docker compose up -d`. Bifrost restarts with auth on, and accounts is up. The gateway's request log has the owner's subject (the `subject` field of any recent request line); it is the value for `--sub`.
-4. Seed. Run it interactively; it asks for the two secrets (Anthropic key and the existing virtual key's value, from `bifrost.env`) with the input hidden. The virtual key's id is the `id` in `governance.virtual_keys` in the Bifrost config, and isn't secret:
+4. Seed. The virtual key's id is the `id` field of its entry under `governance.virtual_keys` in `local/bifrost-config.json` (`vk-phone` if the config came from the example), not its `name` or its `sk-bf-…` value; it isn't secret, and `jq -r '.governance.virtual_keys[].id' local/bifrost-config.json` prints it. Run the seed interactively; it asks for the two secrets (Anthropic key and the existing virtual key's value, from `bifrost.env`) with the input hidden:
    ```sh
    docker compose exec -it -e SEED_BIFROST_VIRTUAL_KEY_ID=<virtual-key-id> \
      accounts node dist/cli/seedOwner.js --sub <subject>
    ```
-   Values can also come from the environment (`SEED_ANTHROPIC_API_KEY`, `SEED_BIFROST_VIRTUAL_KEY`), but only read them from a file, for example `-e SEED_ANTHROPIC_API_KEY="$(cat <file>)"`; don't type them on a command line or in an `export`, where shell history keeps them. The seed creates a new Bifrost provider key from the Anthropic key's literal value (the config-defined one is an env reference that goes away in step 6) and re-pins the existing virtual key to it through Bifrost's API, so a wrong virtual key id fails here, before anything is stored. It prints the new principal and credential ids, never a value. Rerunning reuses the provider key and only re-pins; to change the key value later, use `PUT /credentials/anthropic`. (The image has no pnpm; the command is the `seed:owner` script's `node` line.)
+   Values can also come from the environment (`SEED_ANTHROPIC_API_KEY`, `SEED_BIFROST_VIRTUAL_KEY`), but only read them from a file, for example `-e SEED_ANTHROPIC_API_KEY="$(cat <file>)"`; don't type them on a command line or in an `export`, where shell history keeps them. When migrating, every value is already in a file on the server, so reading them all from there avoids pasting into the hidden prompts, which has aborted a seed (pasting a token answered the next prompt with an empty line; see `docs/phase4-notes.md`). Strip any quotes around the values in the files first:
+   ```sh
+   v() { grep -m1 "^$1=" "$2" | cut -d= -f2-; }
+   docker compose exec -it -e SEED_BIFROST_VIRTUAL_KEY_ID=<virtual-key-id> \
+     -e SEED_ANTHROPIC_API_KEY="$(v ANTHROPIC_API_KEY local/bifrost.env)" \
+     -e SEED_BIFROST_VIRTUAL_KEY="$(v BIFROST_VIRTUAL_KEY local/bifrost.env)" \
+     -e SEED_BRAVE_API_KEY="$(v BRAVE_API_KEY .env)" \
+     -e SEED_PIRATE_WEATHER_API_KEY="$(v PIRATE_WEATHER_API_KEY .env)" \
+     -e SEED_PLEX_TOKEN="$(v PLEX_TOKEN .env)" -e SEED_PLEX_URL="$(v PLEX_URL .env)" \
+     -e SEED_PLEX_TLS_NAME="$(v PLEX_TLS_NAME .env)" -e SEED_PLEX_MUSIC_SECTION="$(v PLEX_MUSIC_SECTION .env)" \
+     accounts node dist/cli/seedOwner.js --sub <subject>
+   ```
+   This does both migrations' seeds (WP-2 and WP-3 step 3) in one run. The values appear in the host's process list while it runs, as arguments to `docker`. The seed creates a new Bifrost provider key from the Anthropic key's literal value (the config-defined one is an env reference that goes away in step 6) and re-pins the existing virtual key to it through Bifrost's API, so a wrong virtual key id fails here, before anything is stored. It prints the new principal and credential ids, never a value. Rerunning reuses the provider key and only re-pins; to change the key value later, use `PUT /credentials/anthropic`. (The image has no pnpm; the command is the `seed:owner` script's `node` line.)
 5. Check a phone round trip. Spend still accrues on the same virtual key in the Bifrost dashboard.
 6. Take governance out of the Bifrost config: remove `providers.anthropic.keys`, `governance.virtual_keys` and `governance.budgets` from `local/bifrost-config.json` (keep `client` and `auth_config`), then remove `BIFROST_VIRTUAL_KEY` and `ANTHROPIC_API_KEY` from `bifrost.env`; the new provider key holds the literal key, so nothing needs them. `docker compose restart bifrost`. The rows stay in Bifrost's store (see `docs/phase4-notes.md`), now managed only by accounts; a config edit can no longer overwrite them. The old config-defined provider key stays in the store too, unused; delete it in the dashboard if you like. Another round trip confirms.
 
