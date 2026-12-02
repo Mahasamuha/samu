@@ -3,6 +3,7 @@ package com.mahasamuha.assistant
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Application
+import android.app.role.RoleManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -38,6 +39,7 @@ import com.mahasamuha.assistant.skills.BundledSkills
 import com.mahasamuha.assistant.skills.mergeSkills
 import com.mahasamuha.assistant.sms.SendSmsTool
 import com.mahasamuha.assistant.sms.SmsSender
+import com.mahasamuha.assistant.sms.smsUsable
 import com.mahasamuha.assistant.voice.LocationSource
 import com.mahasamuha.assistant.voice.PlatformLocationSource
 import com.mahasamuha.assistant.voice.SttPreference
@@ -108,7 +110,8 @@ class AssistantApp : Application() {
             listOf(
                 weatherTool to true,
                 FindContactTool(contacts) to contactsAllowed,
-                SendSmsTool(smsSender::send, contacts.takeIf { contactsAllowed }) to granted(Manifest.permission.SEND_SMS),
+                SendSmsTool(smsSender::send, contacts.takeIf { contactsAllowed }) to
+                    smsUsable(granted(Manifest.permission.SEND_SMS), assistantRoleHeld()),
                 PlaceCallTool(
                     contacts.takeIf { contactsAllowed },
                     launch,
@@ -155,6 +158,8 @@ class AssistantApp : Application() {
     }
 
     private fun granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun assistantRoleHeld() = getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_ASSISTANT)
 
     val skills by lazy { BundledSkills(assets).load() }
 
