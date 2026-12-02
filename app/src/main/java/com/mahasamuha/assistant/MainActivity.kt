@@ -205,7 +205,8 @@ class MainActivity : ComponentActivity() {
                     onAllowMic = { requestMic.launch(Manifest.permission.RECORD_AUDIO) },
                     onAllowLocation = { requestLocation.launch(Manifest.permission.ACCESS_COARSE_LOCATION) },
                     onAllowContacts = { requestContacts.launch(Manifest.permission.READ_CONTACTS) },
-                    onAllowSms = { requestSms.launch(Manifest.permission.SEND_SMS) },
+                    // Play policy: ask for SEND_SMS only while this app is the default assistant.
+                    onAllowSms = { if (roleHeld) requestSms.launch(Manifest.permission.SEND_SMS) },
                     onAllowCalls = { requestCalls.launch(Manifest.permission.CALL_PHONE) },
                     onAllowLocalNetwork = { requestLocalNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) },
                 )
@@ -523,14 +524,15 @@ private fun SetupScreen(
             )
             if (!contactsAllowed) Action(Step.Contacts, "allow contacts", onAllowContacts)
             Status(
-                smsAllowed,
-                if (smsAllowed) {
-                    "Texting allowed. Every text is read back for your confirmation first."
-                } else {
-                    "Optional: sending texts, always after you confirm."
+                smsAllowed && roleHeld,
+                when {
+                    !roleHeld && smsAllowed -> "Texting is off while Samu isn't the default digital assistant."
+                    !roleHeld -> "Texting needs Samu to be the default digital assistant first."
+                    smsAllowed -> "Texting allowed. Every text is read back for your confirmation first."
+                    else -> "Optional: sending texts, always after you confirm."
                 },
             )
-            if (!smsAllowed) Action(Step.Sms, "allow texting", onAllowSms)
+            if (roleHeld && !smsAllowed) Action(Step.Sms, "allow texting", onAllowSms)
             Status(
                 callsAllowed,
                 if (callsAllowed) {
