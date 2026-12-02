@@ -18,9 +18,9 @@
     "format:check": "prettier --check --ignore-path ../.prettierignore ."
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@samu/server-kit": "link:../server-kit",
-    "zod": "4.6.5"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "24.19.2",
