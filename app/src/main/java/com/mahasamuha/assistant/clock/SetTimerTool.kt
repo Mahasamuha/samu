@@ -8,6 +8,7 @@ import com.mahasamuha.assistant.llm.ToolDefinition
 import com.mahasamuha.assistant.tools.ActionTool
 import com.mahasamuha.assistant.tools.Confirmation
 import com.mahasamuha.assistant.tools.PendingAction
+import com.mahasamuha.assistant.tools.objectSchema
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -29,26 +30,10 @@ class SetTimerTool(
             name = "set_timer",
             description = "Start a countdown timer in the phone's Clock app. The phone announces it.",
             inputSchema =
-                JSONObject()
-                    .put("type", "object")
-                    .put(
-                        "properties",
-                        JSONObject()
-                            .put(
-                                "duration_seconds",
-                                JSONObject()
-                                    .put("type", "integer")
-                                    .put("minimum", MIN_SECONDS)
-                                    .put("maximum", MAX_SECONDS)
-                                    .put("description", "Timer length in seconds."),
-                            ).put(
-                                "label",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("description", "Only when the user names the timer, e.g. \"pasta\". Omit otherwise."),
-                            ),
-                    ).put("required", JSONArray().put("duration_seconds"))
-                    .put("additionalProperties", false),
+                objectSchema {
+                    integer("duration_seconds", "Timer length in seconds.", required = true, minimum = MIN_SECONDS, maximum = MAX_SECONDS)
+                    string("label", "Only when the user names the timer, e.g. \"pasta\". Omit otherwise.")
+                },
             // A timer changes nothing that matters and is easy to dismiss; it's set at once and reported.
             annotations = ToolAnnotations(title = "Timer", readOnlyHint = false, destructiveHint = false, openWorldHint = false),
         )

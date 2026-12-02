@@ -1,0 +1,10 @@
+# The build context is the repo root (-f gateway/Dockerfile). Exclude everything, then allow only what the build needs.
+*
+!server-kit/package.json
+!server-kit/pnpm-lock.yaml
+!server-kit/tsconfig.json
+!server-kit/src
+!gateway/package.json
+!gateway/pnpm-lock.yaml
+!gateway/tsconfig.json
+!gateway/src

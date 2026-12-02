@@ -30,12 +30,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import com.mahasamuha.assistant.accounts.ConnectionsController
+import com.mahasamuha.assistant.accounts.ConnectionsScreen
 import com.mahasamuha.assistant.auth.NotSignedInException
 import com.mahasamuha.assistant.ui.AppTheme
 import com.mahasamuha.assistant.ui.AppType
@@ -68,6 +71,7 @@ class MainActivity : ComponentActivity() {
     private var voices by mutableStateOf<List<VoiceOption>>(emptyList())
     private var voice by mutableStateOf<String?>(null)
     private var pipedAudio by mutableStateOf(false)
+    private var showConnections by mutableStateOf(false)
 
     // Plays the samples; the activity is visible, so its own speech is allowed.
     private lateinit var speaker: PlatformSpeaker
@@ -137,6 +141,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             val signedIn by app.auth.signedIn.collectAsState()
             AssistantTheme {
+                if (showConnections) {
+                    // Rebuilt on each visit, so the screen starts on the list with nothing stale.
+                    val controller = remember { ConnectionsController(app.accountsClient, lifecycleScope) }
+                    ConnectionsScreen(controller, onExit = { showConnections = false })
+                    return@AssistantTheme
+                }
                 SetupScreen(
                     version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty(),
                     roleHeld = roleHeld,
@@ -174,6 +184,7 @@ class MainActivity : ComponentActivity() {
                         pipedAudio = it
                         app.sttPreference.pipedAudio = it
                     },
+                    onOpenConnections = { showConnections = true },
                     onOpenAssistantSettings = { open(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) },
                     onSignIn = {
                         runReporting("Sign-in") {
@@ -354,6 +365,7 @@ private fun SetupScreen(
     pipedAudio: Boolean,
     onPipedAudioChange: (Boolean) -> Unit,
     onOpenAssistantSettings: () -> Unit,
+    onOpenConnections: () -> Unit,
     onSignIn: () -> Unit,
     onSignOut: () -> Unit,
     capabilityStatus: String,
@@ -461,9 +473,18 @@ private fun SetupScreen(
             MonoLabel("account")
             Status(signedIn, if (signedIn) "Signed in." else "Not signed in.")
             when {
-                signedIn -> GhostButton("sign out", onSignOut)
-                gatewayInUse == null -> Text("Set the gateway first.", style = AppType.caption, color = colors.textMuted)
-                else -> Action(Step.SignIn, "sign in →", onSignIn)
+                signedIn -> {
+                    SecondaryButton("connections", onOpenConnections)
+                    GhostButton("sign out", onSignOut)
+                }
+
+                gatewayInUse == null -> {
+                    Text("Set the gateway first.", style = AppType.caption, color = colors.textMuted)
+                }
+
+                else -> {
+                    Action(Step.SignIn, "sign in →", onSignIn)
+                }
             }
 
             Hairline()

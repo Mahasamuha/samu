@@ -22,6 +22,14 @@ sealed interface Tool {
     val privateRemoteTools: Set<String> get() = emptySet()
 }
 
+/**
+ * A failure whose message carries text from outside the phone (e.g. a server's suggestions). The model
+ * reads it, so the registry counts the session as having read outside content, as for an `openWorldHint` tool.
+ */
+class OutsideContentException(
+    message: String,
+) : IllegalArgumentException(message)
+
 /** No side effects, so it runs without asking. Its definition must set `readOnlyHint`. */
 interface ReadOnlyTool : Tool {
     /** Returns the result for the model, usually JSON. Throw for failures; the registry reports them to the model. */
@@ -159,6 +167,7 @@ class ToolRegistry(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (e is OutsideContentException) readOutsideContent = true
             Log.w(TAG, "Tool ${call.name} failed", e)
             error(e.message ?: "Tool failed")
         }

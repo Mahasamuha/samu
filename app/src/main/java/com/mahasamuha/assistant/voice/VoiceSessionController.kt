@@ -471,6 +471,10 @@ class VoiceSessionController(
                 "The assistant's monthly budget is used up."
             }
 
+            is ChatException.NoModelAccess -> {
+                "You don't have access to the assistant's language model yet."
+            }
+
             is ChatException.RateLimited -> {
                 "That's too many requests. Try again in a moment."
             }

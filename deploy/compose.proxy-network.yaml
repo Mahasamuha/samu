@@ -7,8 +7,6 @@ services:
   gateway:
     ports: !reset []
     networks:
-      llm: {}
-      tools: {}
       proxy:
         aliases:
           - samu-gateway

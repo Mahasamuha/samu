@@ -4,13 +4,28 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { TokenVerifier } from "./auth.js";
+import {
+  HttpError,
+  log,
+  parseJsonObject,
+  pathname as requestPath,
+  readBody,
+  respondWithError,
+  sendJson,
+  shutdownOnSignal,
+  TokenVerifier,
+} from "@samu/server-kit";
+import { AccountsClient, relayToAccounts } from "./accountsClient.js";
 import { ResponseCapture } from "./capture.js";
 import { loadConfig } from "./config.js";
-import { HttpError } from "./errors.js";
-import { BodyLog, DebugSwitch, log } from "./logging.js";
+import { InternalTokens } from "./internalToken.js";
+import { BodyLog, DebugSwitch } from "./logging.js";
 import { forward, type Upstream } from "./proxy.js";
 import { RateLimiter } from "./rateLimit.js";
+import { findRoute } from "./routes.js";
+import { VirtualKeyResolver } from "./virtualKey.js";
+
+const REQUEST_RECEIVE_TIMEOUT_MS = 30_000;
 
 const config = loadConfig();
 const verifier = new TokenVerifier(config);
@@ -18,6 +33,17 @@ const limiter = new RateLimiter(
   config.rateLimit.perMinute,
   config.rateLimit.burst,
 );
+const writeLimiter = new RateLimiter(
+  config.rateLimit.writePerMinute,
+  config.rateLimit.writeBurst,
+);
+const accounts = new AccountsClient({
+  baseUrl: config.accountsUrl,
+  serviceToken: config.accountsGatewayToken,
+});
+const virtualKeys = new VirtualKeyResolver({ accounts });
+const internalTokens = new InternalTokens({ accounts });
+const bodySubjects = new Set(config.logBodySubjects);
 const debug = new DebugSwitch(config.debugDurationMs);
 const bodyLog = new BodyLog(
   config.logDir,
@@ -27,17 +53,41 @@ const bodyLog = new BodyLog(
 );
 await bodyLog.init();
 
-// The only routes: GET /healthz and the POST routes below, each forwarded to its private upstream.
-// Everything else is 404. Routes are added deliberately and recorded in docs/plan.md.
-const ROUTES: Record<string, () => Upstream | undefined> = {
-  // The LLM gateway, with the phone's virtual key attached here.
-  "/v1/responses": () => ({
-    url: `${config.upstreamUrl}/v1/responses`,
-    headers: { authorization: `Bearer ${config.upstreamVirtualKey}` },
-  }),
-  // The MCP server (remote tools). No key: it is reachable only from here.
-  "/mcp": () =>
-    config.mcpUrl ? { url: `${config.mcpUrl}/mcp`, headers: {} } : undefined,
+// What a route needs to build its upstream request once the caller is authenticated.
+interface RouteContext {
+  subject: string;
+  authorization: string;
+}
+
+// How each route reaches its private upstream. The routes themselves (the allowlist) are in routes.ts; everything
+// else is 404.
+const UPSTREAMS: Record<
+  "llm" | "mcp",
+  { enabled: boolean; upstream: (context: RouteContext) => Promise<Upstream> }
+> = {
+  // The LLM gateway, with the caller's own virtual key (from accounts) attached here.
+  llm: {
+    enabled: true,
+    upstream: async (context) => ({
+      url: `${config.upstreamUrl}/v1/responses`,
+      headers: {
+        authorization: `Bearer ${await virtualKeys.get(context.subject, context.authorization)}`,
+      },
+      onRejected: () => virtualKeys.drop(context.subject),
+    }),
+  },
+  // The MCP server (remote tools), with a short-lived internal token from accounts. The phone's own token
+  // never goes to it.
+  mcp: {
+    enabled: config.mcpUrl !== undefined,
+    upstream: async (context) => ({
+      url: `${config.mcpUrl}/mcp`,
+      headers: {
+        authorization: `Bearer ${await internalTokens.get(context.subject, context.authorization)}`,
+      },
+      onRejected: () => internalTokens.drop(context.subject),
+    }),
+  },
 };
 
 async function handle(
@@ -46,8 +96,7 @@ async function handle(
 ): Promise<void> {
   const requestId = randomUUID();
   const startedAt = performance.now();
-  // Matched on the raw request target, not a parsed URL: `new URL` reads `//x/v1/responses` as `/v1/responses`.
-  const pathname = (req.url ?? "/").split("?", 1)[0] ?? "/";
+  const pathname = requestPath(req);
 
   if (req.method === "GET" && pathname === "/healthz") {
     sendJson(res, 200, { status: "ok", version: config.version });
@@ -59,31 +108,58 @@ async function handle(
   let request: unknown;
   let capture: ResponseCapture | undefined;
   try {
-    const upstream = req.method === "POST" ? ROUTES[pathname]?.() : undefined;
-    if (!upstream) throw new HttpError(404, "Not found");
+    const method = req.method ?? "";
+    const route = findRoute(method, pathname);
+    // A route that is configured off (no MCP_URL) answers like an unknown one, before any token check.
+    if (
+      !route ||
+      (route.target !== "accounts" && !UPSTREAMS[route.target].enabled)
+    )
+      throw new HttpError(404, "Not found");
 
     subject = (await verifier.verify(req.headers.authorization)).subject;
 
     const retryAfter = limiter.take(subject);
-    if (retryAfter > 0)
-      throw new HttpError(429, "Rate limit exceeded", {
-        "retry-after": String(retryAfter),
+    if (retryAfter > 0) throw rateLimited(retryAfter);
+    const writeRetryAfter = route.write ? writeLimiter.take(subject) : 0;
+    if (writeRetryAfter > 0) throw rateLimited(writeRetryAfter);
+
+    const authorization = req.headers.authorization as string;
+    const hasBody = method === "POST" || method === "PUT";
+    const body = hasBody ? await readBody(req, config.maxBodyBytes) : undefined;
+    const parsed = body && parseJsonObject(body);
+
+    if (route.target === "accounts") {
+      // Credential values travel in this body: it is never captured or logged.
+      status = await relayToAccounts(
+        accounts,
+        method,
+        pathname,
+        authorization,
+        parsed,
+        res,
+      );
+    } else {
+      request = parsed;
+      const upstream = await UPSTREAMS[route.target].upstream({
+        subject,
+        authorization,
       });
 
-    const body = await readBody(req, config.maxBodyBytes);
-    request = parseJsonObject(body);
-
-    if (bodyLog.enabled) capture = new ResponseCapture();
-    status = await forward(upstream, req, requestId, body, res, capture);
-  } catch (e) {
-    status = e instanceof HttpError ? e.status : 500;
-    if (!(e instanceof HttpError))
-      log("unhandled_error", {
+      // Bodies hold prompts and replies: only listed subjects are ever captured, debug mode included.
+      if (bodyLog.enabled && bodySubjects.has(subject))
+        capture = new ResponseCapture();
+      status = await forward(
+        upstream,
+        req,
         requestId,
-        error: e instanceof Error ? e.stack : String(e),
-      });
-    if (res.headersSent) res.destroy();
-    else sendError(res, e);
+        body as Buffer<ArrayBuffer>,
+        res,
+        capture,
+      );
+    }
+  } catch (e) {
+    status = respondWithError(res, e, { requestId });
   } finally {
     const latencyMs = Math.round(performance.now() - startedAt);
     log("request", {
@@ -113,63 +189,16 @@ async function handle(
   }
 }
 
-async function readBody(
-  req: IncomingMessage,
-  maxBytes: number,
-): Promise<Buffer<ArrayBuffer>> {
-  if (Number(req.headers["content-length"]) > maxBytes)
-    throw new HttpError(413, "Request body too large", { connection: "close" });
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size > maxBytes)
-      throw new HttpError(413, "Request body too large", {
-        connection: "close",
-      });
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
-}
-
-function parseJsonObject(body: Buffer): unknown {
-  let value: unknown;
-  try {
-    value = JSON.parse(body.toString("utf8"));
-  } catch {
-    throw new HttpError(400, "Request body must be JSON");
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    throw new HttpError(400, "Request body must be a JSON object");
-  return value;
-}
-
-function sendError(res: ServerResponse, e: unknown): void {
-  const error =
-    e instanceof HttpError ? e : new HttpError(500, "Internal error");
-  sendJson(
-    res,
-    error.status,
-    { error: { message: error.message, code: error.status } },
-    error.headers,
-  );
-}
-
-function sendJson(
-  res: ServerResponse,
-  status: number,
-  value: unknown,
-  headers: Record<string, string> = {},
-): void {
-  res.writeHead(status, {
-    "content-type": "application/json",
-    "cache-control": "no-store",
-    ...headers,
+function rateLimited(retryAfter: number): HttpError {
+  return new HttpError(429, "Rate limit exceeded", {
+    "retry-after": String(retryAfter),
   });
-  res.end(JSON.stringify(value));
 }
 
 const server = createServer((req, res) => void handle(req, res));
+// Bounds how long a client may take to send its request (a slow-loris guard). Node applies it until the request
+// is fully received; it does not touch the response, so long SSE streams are unaffected.
+server.requestTimeout = REQUEST_RECEIVE_TIMEOUT_MS;
 server.listen(config.port, () =>
   log("listening", {
     version: config.version,
@@ -179,10 +208,4 @@ server.listen(config.port, () =>
 );
 
 process.on("SIGUSR2", () => debug.toggle());
-for (const signal of ["SIGTERM", "SIGINT"] as const) {
-  process.on(signal, () => {
-    log("shutdown", { signal });
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 10_000).unref();
-  });
-}
+shutdownOnSignal(server);

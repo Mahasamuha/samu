@@ -21,6 +21,11 @@
     }
   },
   "governance": {
+    "auth_config": {
+      "is_enabled": true,
+      "admin_username": "<admin-user>",
+      "admin_password": "env.BIFROST_ADMIN_PASSWORD"
+    },
     "virtual_keys": [
       {
         "id": "vk-phone",

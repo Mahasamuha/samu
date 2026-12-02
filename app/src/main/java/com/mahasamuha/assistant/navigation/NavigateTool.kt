@@ -12,6 +12,7 @@ import com.mahasamuha.assistant.llm.ToolDefinition
 import com.mahasamuha.assistant.tools.ActionTool
 import com.mahasamuha.assistant.tools.Confirmation
 import com.mahasamuha.assistant.tools.PendingAction
+import com.mahasamuha.assistant.tools.objectSchema
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -63,38 +64,20 @@ class NavigateTool(
                 "Start turn-by-turn navigation on the user's phone, in Waze unless the user asks for Google " +
                     "Maps. The phone announces it and opens the app.",
             inputSchema =
-                JSONObject()
-                    .put("type", "object")
-                    .put(
-                        "properties",
-                        JSONObject()
-                            .put(
-                                "destination",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put(
-                                        "description",
-                                        "Where to, as the user said it: a place or business (\"Costco\"), an address, " +
-                                            "or exactly \"home\" or \"work\" for the user's saved places. With contact_name, the address " +
-                                            "type if the user said one (\"work\"), otherwise empty.",
-                                    ),
-                            ).put(
-                                "contact_name",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put(
-                                        "description",
-                                        "To go to a contact's address: the contact's full name as find_contact returned it. Omit otherwise.",
-                                    ),
-                            ).put(
-                                "app",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("enum", JSONArray().put(MapsApp.WAZE.id).put(MapsApp.GOOGLE_MAPS.id))
-                                    .put("description", "Omit unless the user names Google Maps."),
-                            ),
-                    ).put("required", JSONArray().put("destination"))
-                    .put("additionalProperties", false),
+                objectSchema {
+                    string(
+                        "destination",
+                        "Where to, as the user said it: a place or business (\"Costco\"), an address, " +
+                            "or exactly \"home\" or \"work\" for the user's saved places. With contact_name, the address " +
+                            "type if the user said one (\"work\"), otherwise empty.",
+                        required = true,
+                    )
+                    string(
+                        "contact_name",
+                        "To go to a contact's address: the contact's full name as find_contact returned it. Omit otherwise.",
+                    )
+                    enum("app", listOf(MapsApp.WAZE.id, MapsApp.GOOGLE_MAPS.id), "Omit unless the user names Google Maps.")
+                },
             // Opening a maps app changes nothing and is easy to back out of; it's announced, not asked.
             annotations = ToolAnnotations(title = "Navigate", readOnlyHint = false, destructiveHint = false, openWorldHint = true),
         )

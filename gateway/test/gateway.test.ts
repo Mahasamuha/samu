@@ -11,24 +11,27 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
+import { SERVICE_TOKEN_HEADER } from "@samu/server-kit";
 import {
   jwksServer,
   listen,
   makeKey,
   readAll,
+  signInternalToken,
   signToken,
-  startGateway,
   waitFor,
   type Handler,
   type LocalServer,
-  type RunningGateway,
   type TestKey,
-} from "./helpers.js";
+} from "@samu/server-kit/testing";
+import { startGateway, type RunningGateway } from "./helpers.js";
 
 const PHONE_TOKEN_MARKER = "phone-token";
 const VIRTUAL_KEY = "vk-test-secret";
+const INTERNAL_TOKEN = "internal-token-test";
 
 interface Seen {
   method: string | undefined;
@@ -64,18 +67,56 @@ describe("gateway", () => {
     return server;
   }
 
+  /** What the fake accounts service has been asked, and how it answers (changeable between requests). */
+  interface FakeAccounts {
+    seen: Seen[];
+    respond: Handler;
+    url: string;
+  }
+  /** The default fake accounts: a virtual key for the lookup, an internal token for the exchange. */
+  const keyAnswer: Handler = (req, res) => {
+    const reply =
+      req.url === "/internal/token-exchange"
+        ? {
+            token: INTERNAL_TOKEN,
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          }
+        : { virtualKey: VIRTUAL_KEY };
+    res
+      .writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify(reply));
+  };
+
+  async function fakeAccounts(): Promise<FakeAccounts> {
+    const fake: FakeAccounts = { seen: [], respond: keyAnswer, url: "" };
+    const server = await upstream((req, res) => {
+      fake.seen.push({
+        method: req.method,
+        url: req.url,
+        headers: req.headers,
+        body: "",
+      });
+      fake.respond(req, res);
+    });
+    fake.url = server.url;
+    return fake;
+  }
+
   async function gateway(
     env: Record<string, string> = {},
-  ): Promise<RunningGateway & { logDir: string }> {
+  ): Promise<RunningGateway & { logDir: string; accounts: FakeAccounts }> {
     const logDir = await mkdtemp(path.join(tmp, "logs-"));
+    const accounts = await fakeAccounts();
     const gw = await startGateway(idp.url, {
       LOG_DIR: logDir,
       LOG_BODY_RETENTION: "0",
       UPSTREAM_URL: "http://127.0.0.1:1",
+      ACCOUNTS_URL: accounts.url,
+      LOG_BODY_SUBJECTS: PHONE_TOKEN_MARKER,
       ...env,
     });
     cleanups.push(() => gw.stop());
-    return Object.assign(gw, { logDir });
+    return Object.assign(gw, { logDir, accounts });
   }
 
   /** An upstream that records what it receives and answers with `respond`. */
@@ -160,6 +201,27 @@ describe("gateway", () => {
         ["POST", "/mcp/extra"],
         ["GET", "/metrics"],
         ["GET", "/healthz/"],
+        ["POST", "/connectors"],
+        ["GET", "/connectors/"],
+        ["GET", "/credentials/brave"],
+        ["POST", "/credentials/brave"],
+        ["PUT", "/credentials/Brave"],
+        ["PUT", "/credentials/1brave"],
+        ["PUT", "/credentials/brave/extra"],
+        ["PUT", "/credentials/"],
+        ["DELETE", "/credentials"],
+        ["PUT", "/grants"],
+        ["DELETE", "/grants"],
+        ["POST", "/grants/6f1c2d3e-0b9e-4a71-8d11-123456789abc"],
+        ["GET", "/grants/6f1c2d3e-0b9e-4a71-8d11-123456789abc"],
+        ["DELETE", "/grants/not-a-uuid"],
+        ["DELETE", "/grants/6f1c2d3e-0b9e-4a71-8d11-123456789abc/extra"],
+        ["POST", "/connect/plex/start"],
+        ["GET", "/connect/callback"],
+        ["GET", "/internal/virtual-key"],
+        ["POST", "/internal/token-exchange"],
+        ["POST", "/internal/resolve"],
+        ["GET", "/internal/signing-keys"],
       ];
       for (const [method, route] of attempts) {
         const res = await fetch(gw.url + route, {
@@ -170,7 +232,7 @@ describe("gateway", () => {
         assert.equal(res.status, 404, `${method} ${route}`);
       }
       assert.equal(
-        up.seen.length + mcp.seen.length,
+        up.seen.length + mcp.seen.length + gw.accounts.seen.length,
         0,
         "nothing reached an upstream",
       );
@@ -308,7 +370,7 @@ describe("gateway", () => {
       const res = await fetch(`${gw.url}/nope`);
       assert.match(res.headers.get("content-type") ?? "", /application\/json/);
       assert.deepEqual(await res.json(), {
-        error: { message: "Not found", code: 404 },
+        error: { message: "Not found", code: 404, reason: "not_found" },
       });
     });
   });
@@ -346,7 +408,7 @@ describe("gateway", () => {
       );
     });
 
-    test("/mcp is forwarded with no authorization at all, but keeps the protocol version", async () => {
+    test("/mcp is forwarded with an internal token instead of the phone's, and keeps the protocol version", async () => {
       const mcp = await recordingUpstream();
       const gw = await gateway({ MCP_URL: `${mcp.server.url}/` });
       const res = await post(
@@ -360,8 +422,555 @@ describe("gateway", () => {
       const seen = mcp.seen[0];
       assert.ok(seen);
       assert.equal(seen.url, "/mcp");
-      assert.equal(seen.headers.authorization, undefined);
+      assert.equal(seen.headers.authorization, `Bearer ${INTERNAL_TOKEN}`);
+      assert.ok(
+        !JSON.stringify(seen).includes(token),
+        "the phone's token never reaches MCP",
+      );
       assert.equal(seen.headers["mcp-protocol-version"], "2025-06-18");
+    });
+  });
+
+  describe("virtual key lookup", () => {
+    const errorOf = async (res: Response) =>
+      ((await res.json()) as { error: { reason: string; code: number } }).error;
+
+    test("asks accounts with the phone's token and the service token, and caches per subject", async () => {
+      const up = await recordingUpstream();
+      const gw = await gateway({ UPSTREAM_URL: up.server.url });
+      assert.equal((await post(gw, "/v1/responses")).status, 200);
+      assert.equal((await post(gw, "/v1/responses")).status, 200);
+
+      assert.equal(gw.accounts.seen.length, 1, "second request hit the cache");
+      const asked = gw.accounts.seen[0];
+      assert.equal(asked?.method, "GET");
+      assert.equal(asked?.url, "/internal/virtual-key");
+      assert.equal(asked?.headers.authorization, `Bearer ${token}`);
+      assert.equal(asked?.headers[SERVICE_TOKEN_HEADER], "gateway-token-test");
+
+      const other = await signToken(key, { sub: "someone-else" });
+      await post(
+        gw,
+        "/v1/responses",
+        { input: "hi" },
+        { authorization: `Bearer ${other}` },
+      );
+      assert.equal(
+        gw.accounts.seen.length,
+        2,
+        "another subject looks up again",
+      );
+    });
+
+    test("accounts 403 becomes 403 no_model_access and nothing reaches Bifrost", async () => {
+      const up = await recordingUpstream();
+      const gw = await gateway({ UPSTREAM_URL: up.server.url });
+      gw.accounts.respond = (_req, res) =>
+        void res
+          .writeHead(403, { "content-type": "application/json" })
+          .end('{"error":{"reason":"no_model_access"}}');
+      const res = await post(gw, "/v1/responses");
+      assert.equal(res.status, 403);
+      assert.deepEqual(await errorOf(res), {
+        message: "No language model access",
+        code: 403,
+        reason: "no_model_access",
+      });
+      assert.equal(up.seen.length, 0);
+    });
+
+    test("accounts failures give 503 accounts_unavailable", async () => {
+      const up = await recordingUpstream();
+      const gw = await gateway({ UPSTREAM_URL: up.server.url });
+      for (const answer of [
+        (_req: unknown, res: ServerResponse) => void res.writeHead(500).end(),
+        (_req: unknown, res: ServerResponse) => void res.writeHead(401).end(),
+        (_req: unknown, res: ServerResponse) => void res.writeHead(404).end(),
+        (_req: unknown, res: ServerResponse) =>
+          void res.writeHead(200).end("not json"),
+        (_req: unknown, res: ServerResponse) =>
+          void res.writeHead(200).end("{}"),
+      ]) {
+        gw.accounts.respond = answer;
+        const res = await post(gw, "/v1/responses");
+        assert.equal(res.status, 503);
+        assert.equal((await errorOf(res)).reason, "accounts_unavailable");
+      }
+      assert.equal(up.seen.length, 0);
+
+      const down = await gateway({
+        UPSTREAM_URL: up.server.url,
+        ACCOUNTS_URL: "http://127.0.0.1:1",
+      });
+      const res = await post(down, "/v1/responses");
+      assert.equal(res.status, 503);
+      assert.equal((await errorOf(res)).reason, "accounts_unavailable");
+    });
+
+    test("a Bifrost 401 or 403 drops the cached key, so the next request asks accounts again", async () => {
+      let rejecting = true;
+      const up = await recordingUpstream((_req, res) =>
+        rejecting
+          ? void res.writeHead(403).end("blocked")
+          : void res.writeHead(200).end("{}"),
+      );
+      const gw = await gateway({ UPSTREAM_URL: up.server.url });
+      const rejected = await post(gw, "/v1/responses");
+      assert.equal(rejected.status, 502);
+      assert.equal((await errorOf(rejected)).reason, "upstream_rejected");
+
+      rejecting = false;
+      gw.accounts.respond = (_req, res) =>
+        void res
+          .writeHead(403, { "content-type": "application/json" })
+          .end("{}");
+      const res = await post(gw, "/v1/responses");
+      assert.equal(
+        res.status,
+        403,
+        "the revoked key was not served from cache",
+      );
+      assert.equal(gw.accounts.seen.length, 2);
+    });
+
+    test("/mcp asks accounts for a token, not for a virtual key", async () => {
+      const mcp = await recordingUpstream();
+      const gw = await gateway({ MCP_URL: mcp.server.url });
+      assert.equal((await post(gw, "/mcp")).status, 200);
+      assert.deepEqual(
+        gw.accounts.seen.map((s) => `${s.method} ${s.url}`),
+        ["POST /internal/token-exchange"],
+      );
+    });
+  });
+
+  describe("internal token for /mcp", () => {
+    const exchanges = (gw: { accounts: FakeAccounts }) =>
+      gw.accounts.seen.filter((s) => s.url === "/internal/token-exchange");
+
+    test("exchanges the phone's token at accounts with the service token, and caches it per subject", async () => {
+      const mcp = await recordingUpstream();
+      const gw = await gateway({ MCP_URL: mcp.server.url });
+      assert.equal((await post(gw, "/mcp")).status, 200);
+      assert.equal((await post(gw, "/mcp")).status, 200);
+      assert.equal(
+        exchanges(gw).length,
+        1,
+        "the second request used the cache",
+      );
+      const asked = exchanges(gw)[0];
+      assert.equal(asked?.method, "POST");
+      assert.equal(asked?.headers.authorization, `Bearer ${token}`);
+      assert.equal(asked?.headers[SERVICE_TOKEN_HEADER], "gateway-token-test");
+
+      const other = await signToken(key, { sub: "someone-else" });
+      await post(
+        gw,
+        "/mcp",
+        { input: "hi" },
+        { authorization: `Bearer ${other}` },
+      );
+      assert.equal(
+        exchanges(gw).length,
+        2,
+        "another subject has its own token",
+      );
+    });
+
+    test("a token within 10 seconds of expiring is exchanged again", async () => {
+      const mcp = await recordingUpstream();
+      const gw = await gateway({ MCP_URL: mcp.server.url });
+      gw.accounts.respond = (_req, res) =>
+        void res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({
+            token: INTERNAL_TOKEN,
+            expiresAt: new Date(Date.now() + 5_000).toISOString(),
+          }),
+        );
+      await post(gw, "/mcp");
+      await post(gw, "/mcp");
+      assert.equal(exchanges(gw).length, 2);
+    });
+
+    test("any accounts failure, a 403 included, is 503 accounts_unavailable and MCP is never reached", async () => {
+      const mcp = await recordingUpstream();
+      for (const status of [403, 401, 500]) {
+        const gw = await gateway({ MCP_URL: mcp.server.url });
+        gw.accounts.respond = (_req, res) =>
+          void res
+            .writeHead(status, { "content-type": "application/json" })
+            .end("{}");
+        const res = await post(gw, "/mcp");
+        assert.equal(res.status, 503, `accounts ${status}`);
+        assert.equal(
+          ((await res.json()) as { error: { reason: string } }).error.reason,
+          "accounts_unavailable",
+        );
+      }
+      const malformed = await gateway({ MCP_URL: mcp.server.url });
+      malformed.accounts.respond = (_req, res) =>
+        void res
+          .writeHead(200, { "content-type": "application/json" })
+          .end('{"token":""}');
+      assert.equal((await post(malformed, "/mcp")).status, 503);
+      const unreachable = await gateway({
+        MCP_URL: mcp.server.url,
+        ACCOUNTS_URL: "http://127.0.0.1:1",
+      });
+      assert.equal((await post(unreachable, "/mcp")).status, 503);
+      assert.equal(mcp.seen.length, 0);
+    });
+
+    test("an MCP 401 is a 502 upstream_rejected and drops the cached token", async () => {
+      const mcp = await recordingUpstream(
+        (_req, res) =>
+          void res
+            .writeHead(401, { "content-type": "application/json" })
+            .end("{}"),
+      );
+      const gw = await gateway({ MCP_URL: mcp.server.url });
+      const first = await post(gw, "/mcp");
+      assert.equal(first.status, 502);
+      await post(gw, "/mcp");
+      assert.equal(exchanges(gw).length, 2);
+    });
+
+    test("an internal token is not accepted at the gateway's own routes", async () => {
+      const up = await recordingUpstream();
+      const gw = await gateway({ UPSTREAM_URL: up.server.url });
+      const internalKey = await makeKey("internal-key", "EdDSA");
+      const replayed = await signInternalToken(internalKey, {
+        sub: PHONE_TOKEN_MARKER,
+      });
+      for (const [method, route] of [
+        ["POST", "/v1/responses"],
+        ["GET", "/connectors"],
+        ["PUT", "/credentials/brave"],
+      ] as const) {
+        const res = await fetch(gw.url + route, {
+          method,
+          headers: {
+            authorization: `Bearer ${replayed}`,
+            "content-type": "application/json",
+          },
+          body: method === "GET" ? undefined : '{"fields":{}}',
+        });
+        assert.equal(res.status, 401, `${method} ${route}`);
+      }
+      assert.equal(up.seen.length, 0);
+      assert.equal(gw.accounts.seen.length, 0);
+    });
+  });
+
+  describe("control routes to accounts", () => {
+    const SECRET = "brave-secret-value-0123456789";
+    const put = (
+      gw: RunningGateway,
+      connector = "brave",
+      body: unknown = { fields: { apiKey: SECRET } },
+    ) =>
+      fetch(`${gw.url}/credentials/${connector}`, {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      });
+    const withBody = (
+      gw: { accounts: FakeAccounts },
+      status: number,
+      body: string | undefined,
+      headers: Record<string, string> = { "content-type": "application/json" },
+    ) => {
+      gw.accounts.respond = (req, res) => {
+        void readAll(req).then((received) => {
+          gw.accounts.seen.at(-1)!.body = received.toString("utf8");
+          res.writeHead(status, headers).end(body);
+        });
+      };
+    };
+
+    test("GET /connectors is forwarded with the phone's token and the service token; the answer comes back", async () => {
+      const gw = await gateway();
+      withBody(gw, 200, '{"connectors":[]}');
+      const res = await fetch(`${gw.url}/connectors`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), { connectors: [] });
+      assert.equal(res.headers.get("content-type"), "application/json");
+      const seen = gw.accounts.seen[0];
+      assert.equal(seen?.method, "GET");
+      assert.equal(seen?.url, "/connectors");
+      assert.equal(seen?.headers.authorization, `Bearer ${token}`);
+      assert.equal(seen?.headers[SERVICE_TOKEN_HEADER], "gateway-token-test");
+    });
+
+    test("PUT forwards the JSON body and returns accounts' status answer", async () => {
+      const gw = await gateway();
+      const answer =
+        '{"connector":"brave","status":"own","updatedAt":"2026-12-01T00:00:00Z"}';
+      withBody(gw, 200, answer);
+      const res = await put(gw);
+      assert.equal(res.status, 200);
+      assert.equal(await res.text(), answer);
+      const seen = gw.accounts.seen[0];
+      assert.equal(seen?.method, "PUT");
+      assert.equal(seen?.url, "/credentials/brave");
+      assert.deepEqual(JSON.parse(seen?.body ?? ""), {
+        fields: { apiKey: SECRET },
+      });
+      assert.equal(seen?.headers["content-type"], "application/json");
+    });
+
+    test("DELETE is forwarded and a 204 has no body and no content-type", async () => {
+      const gw = await gateway();
+      withBody(gw, 204, undefined, {});
+      const res = await fetch(`${gw.url}/credentials/plex`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${token}` },
+      });
+      assert.equal(res.status, 204);
+      assert.equal(await res.text(), "");
+      assert.equal(res.headers.get("content-type"), null);
+      assert.equal(gw.accounts.seen[0]?.url, "/credentials/plex");
+    });
+
+    test("accounts' client errors keep their status and reason; its other headers stay behind", async () => {
+      const gw = await gateway();
+      withBody(
+        gw,
+        400,
+        '{"error":{"message":"Field apiKey is required","code":400,"reason":"invalid_fields"}}',
+        {
+          "content-type": "application/json",
+          "set-cookie": "leak=1",
+          "x-internal": "yes",
+        },
+      );
+      const res = await put(gw, "brave", { fields: {} });
+      assert.equal(res.status, 400);
+      assert.equal(
+        ((await res.json()) as { error: { reason: string } }).error.reason,
+        "invalid_fields",
+      );
+      assert.equal(res.headers.get("set-cookie"), null);
+      assert.equal(res.headers.get("x-internal"), null);
+    });
+
+    test("accounts 5xx, 401, 403 and an unreachable accounts are 503 accounts_unavailable", async () => {
+      for (const status of [500, 502, 401, 403]) {
+        const gw = await gateway();
+        withBody(gw, status, "{}");
+        const res = await fetch(`${gw.url}/connectors`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        assert.equal(res.status, 503, `accounts ${status}`);
+        assert.equal(
+          ((await res.json()) as { error: { reason: string } }).error.reason,
+          "accounts_unavailable",
+        );
+      }
+      const down = await gateway({ ACCOUNTS_URL: "http://127.0.0.1:1" });
+      const res = await fetch(`${down.url}/connectors`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      assert.equal(res.status, 503);
+    });
+
+    describe("grants", () => {
+      const GRANT_ID = "6f1c2d3e-0b9e-4a71-8d11-123456789abc";
+      const postGrant = (gw: RunningGateway, body: unknown) =>
+        fetch(`${gw.url}/grants`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          body: typeof body === "string" ? body : JSON.stringify(body),
+        });
+      const deleteGrant = (gw: RunningGateway) =>
+        fetch(`${gw.url}/grants/${GRANT_ID}`, {
+          method: "DELETE",
+          headers: { authorization: `Bearer ${token}` },
+        });
+
+      test("GET /grants is forwarded with both tokens", async () => {
+        const gw = await gateway();
+        withBody(gw, 200, '{"grants":[],"principals":[]}');
+        const res = await fetch(`${gw.url}/grants`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        assert.equal(res.status, 200);
+        assert.deepEqual(await res.json(), { grants: [], principals: [] });
+        const seen = gw.accounts.seen[0];
+        assert.equal(seen?.method, "GET");
+        assert.equal(seen?.url, "/grants");
+        assert.equal(seen?.headers.authorization, `Bearer ${token}`);
+        assert.equal(seen?.headers[SERVICE_TOKEN_HEADER], "gateway-token-test");
+      });
+
+      test("POST /grants forwards the body and relays a 201", async () => {
+        const gw = await gateway();
+        const answer = '{"id":"g1","connector":"brave","grantee":"everyone"}';
+        withBody(gw, 201, answer);
+        const res = await postGrant(gw, {
+          connector: "brave",
+          grantee: "everyone",
+        });
+        assert.equal(res.status, 201);
+        assert.equal(await res.text(), answer);
+        const seen = gw.accounts.seen[0];
+        assert.equal(seen?.method, "POST");
+        assert.equal(seen?.url, "/grants");
+        assert.deepEqual(JSON.parse(seen?.body ?? ""), {
+          connector: "brave",
+          grantee: "everyone",
+        });
+      });
+
+      test("DELETE /grants/{grantId} is forwarded and a 204 has no body", async () => {
+        const gw = await gateway();
+        withBody(gw, 204, undefined, {});
+        const res = await deleteGrant(gw);
+        assert.equal(res.status, 204);
+        assert.equal(await res.text(), "");
+        assert.equal(gw.accounts.seen[0]?.url, `/grants/${GRANT_ID}`);
+      });
+
+      test("accounts' grant errors keep their status and reason", async () => {
+        const gw = await gateway();
+        withBody(
+          gw,
+          409,
+          '{"error":{"message":"Already granted","code":409,"reason":"grant_exists"}}',
+        );
+        const res = await postGrant(gw, { connector: "brave", grantee: "x" });
+        assert.equal(res.status, 409);
+        assert.equal(
+          ((await res.json()) as { error: { reason: string } }).error.reason,
+          "grant_exists",
+        );
+      });
+
+      test("a POST body that isn't a JSON object is a 400 and never reaches accounts", async () => {
+        const gw = await gateway();
+        for (const body of ["not json", "[1]"])
+          assert.equal((await postGrant(gw, body)).status, 400);
+        assert.equal(gw.accounts.seen.length, 0);
+      });
+
+      test("POST and DELETE share the write limiter; GET does not", async () => {
+        const gw = await gateway({
+          RATE_LIMIT_WRITE_BURST: "2",
+          RATE_LIMIT_WRITE_PER_MINUTE: "1",
+        });
+        withBody(gw, 204, undefined, {});
+        const grant = { connector: "brave", grantee: "everyone" };
+        assert.equal((await postGrant(gw, grant)).status, 204);
+        assert.equal((await deleteGrant(gw)).status, 204);
+        const limited = await postGrant(gw, grant);
+        assert.equal(limited.status, 429);
+        assert.ok(Number(limited.headers.get("retry-after")) > 0);
+        assert.equal((await deleteGrant(gw)).status, 429);
+        const reads = await fetch(`${gw.url}/grants`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        assert.equal(reads.status, 204, "reads are not write-limited");
+        assert.equal(gw.accounts.seen.length, 3, "limited writes stay home");
+      });
+
+      test("grant routes need a valid token", async () => {
+        const gw = await gateway();
+        for (const [method, route] of [
+          ["GET", "/grants"],
+          ["POST", "/grants"],
+          ["DELETE", `/grants/${GRANT_ID}`],
+        ] as const) {
+          const res = await fetch(gw.url + route, { method });
+          assert.equal(res.status, 401, `${method} ${route}`);
+        }
+        assert.equal(gw.accounts.seen.length, 0);
+      });
+    });
+
+    test("a PUT body that isn't a JSON object is a 400 and never reaches accounts", async () => {
+      const gw = await gateway();
+      for (const body of ["not json", "[1]"]) {
+        const res = await put(gw, "brave", body);
+        assert.equal(res.status, 400);
+      }
+      assert.equal(gw.accounts.seen.length, 0);
+    });
+
+    test("control routes need a valid token", async () => {
+      const gw = await gateway();
+      const res = await fetch(`${gw.url}/connectors`);
+      assert.equal(res.status, 401);
+      assert.equal(gw.accounts.seen.length, 0);
+    });
+
+    test("credential values never reach the logs, even for a subject whose bodies are logged", async () => {
+      const gw = await gateway({ LOG_BODY_RETENTION: "1h" });
+      withBody(gw, 200, '{"connector":"brave","status":"own","updatedAt":"x"}');
+      assert.equal((await put(gw)).status, 200);
+      await waitFor(() => gw.output().includes('"path":"/credentials/brave"'));
+      assert.ok(!gw.output().includes(SECRET));
+      const files = (await readdir(gw.logDir)).filter((n) =>
+        n.startsWith("bodies-"),
+      );
+      for (const file of files)
+        assert.ok(
+          !(await readFile(path.join(gw.logDir, file), "utf8")).includes(
+            SECRET,
+          ),
+        );
+    });
+
+    test("PUT and DELETE take the write limiter on top of the standard one; GET does not", async () => {
+      const gw = await gateway({
+        RATE_LIMIT_WRITE_BURST: "2",
+        RATE_LIMIT_WRITE_PER_MINUTE: "1",
+      });
+      withBody(gw, 200, "{}");
+      assert.equal((await put(gw)).status, 200);
+      const del = () =>
+        fetch(`${gw.url}/credentials/brave`, {
+          method: "DELETE",
+          headers: { authorization: `Bearer ${token}` },
+        });
+      assert.equal((await del()).status, 200);
+      const limited = await put(gw);
+      assert.equal(limited.status, 429);
+      assert.ok(Number(limited.headers.get("retry-after")) > 0);
+      assert.equal((await del()).status, 429);
+      const reads = await fetch(`${gw.url}/connectors`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      assert.equal(reads.status, 200, "reads are not write-limited");
+      const before = gw.accounts.seen.length;
+      await put(gw);
+      assert.equal(
+        gw.accounts.seen.length,
+        before,
+        "a limited write never reaches accounts",
+      );
+
+      const otherUser = await signToken(key, { sub: "someone-else" });
+      const other = await fetch(`${gw.url}/credentials/brave`, {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${otherUser}`,
+          "content-type": "application/json",
+        },
+        body: '{"fields":{}}',
+      });
+      assert.equal(
+        other.status,
+        200,
+        "another subject has its own write bucket",
+      );
     });
   });
 
@@ -412,7 +1021,9 @@ describe("gateway", () => {
       for (const status of [401, 403]) {
         const up = await recordingUpstream(
           (_req, res) =>
-            void res.writeHead(status).end(`bad key sk-ant-secret-123`),
+            void res
+              .writeHead(status)
+              .end(`bad key sk-ant-secret-123 token eyJhbGci.eyJzdWIi.c2ln`),
         );
         const gw = await gateway({ UPSTREAM_URL: up.server.url });
         const res = await post(gw, "/v1/responses");
@@ -426,12 +1037,22 @@ describe("gateway", () => {
           "keys echoed by upstream are redacted in the log",
         );
         assert.match(gw.output(), /sk-<redacted>/);
+        assert.ok(
+          !gw.output().includes("eyJhbGci"),
+          "tokens echoed by upstream are redacted in the log",
+        );
+        assert.match(gw.output(), /<jwt-redacted>/);
       }
     });
 
-    test("an unreachable upstream gives 502", async () => {
+    test("an unreachable upstream gives 502 upstream_unavailable", async () => {
       const gw = await gateway({ UPSTREAM_URL: "http://127.0.0.1:1" });
-      assert.equal((await post(gw, "/v1/responses")).status, 502);
+      const res = await post(gw, "/v1/responses");
+      assert.equal(res.status, 502);
+      assert.equal(
+        ((await res.json()) as { error: { reason: string } }).error.reason,
+        "upstream_unavailable",
+      );
     });
 
     test("streams chunks through as they arrive, without buffering", async () => {
@@ -573,6 +1194,45 @@ describe("gateway", () => {
         undefined,
         "raw events are only kept in debug mode",
       );
+    });
+
+    test("bodies are logged only for subjects in LOG_BODY_SUBJECTS, debug mode included", async () => {
+      const up = await sseUpstream();
+      const gw = await gateway({
+        UPSTREAM_URL: up.server.url,
+        LOG_BODY_RETENTION: "1h",
+        LOG_BODY_SUBJECTS: "someone-else",
+        DEBUG_DURATION: "1h",
+      });
+      gw.signal("SIGUSR2");
+      await waitFor(() => gw.output().includes('"event":"debug_on"'));
+      await (await post(gw, "/v1/responses")).text();
+      await waitFor(() => gw.output().includes('"event":"request"'));
+      assert.deepEqual(await bodyRecords(gw.logDir), []);
+
+      const listed = await signToken(key, { sub: "someone-else" });
+      await (
+        await post(
+          gw,
+          "/v1/responses",
+          { input: "hi" },
+          { authorization: `Bearer ${listed}` },
+        )
+      ).text();
+      await waitFor(async () => (await bodyRecords(gw.logDir)).length > 0);
+      assert.equal((await bodyRecords(gw.logDir))[0]?.subject, "someone-else");
+    });
+
+    test("with LOG_BODY_SUBJECTS unset, no bodies are logged", async () => {
+      const up = await sseUpstream();
+      const gw = await gateway({
+        UPSTREAM_URL: up.server.url,
+        LOG_BODY_RETENTION: "1h",
+        LOG_BODY_SUBJECTS: "",
+      });
+      await (await post(gw, "/v1/responses")).text();
+      await waitFor(() => gw.output().includes('"event":"request"'));
+      assert.deepEqual(await bodyRecords(gw.logDir), []);
     });
 
     test("with retention 0, no bodies are written", async () => {

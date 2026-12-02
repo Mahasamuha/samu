@@ -1,6 +1,6 @@
 import { request } from "node:https";
 import { checkServerIdentity } from "node:tls";
-import type { Config } from "./config.js";
+import { log } from "@samu/server-kit";
 
 /**
  * `music_find` backed by the user's Plex music library: turns what the user said into the exact names
@@ -50,8 +50,18 @@ const MAX_SUGGESTIONS = 5;
 /** Genres and playlists listed when none matches. */
 const MAX_LISTED = 40;
 
+/** A person's Plex connection, as stored by accounts (docs/phase4-api.md §5). */
+export interface PlexFields {
+  token: string;
+  url: string;
+  /** The name on the server's certificate when it differs from the host in `url` (a *.plex.direct name). */
+  tlsName?: string;
+  /** Title of the library section holding the music; "Music" when unset. */
+  musicSection?: string;
+}
+
 export async function musicFind(
-  config: Config,
+  config: PlexFields,
   req: MusicRequest,
 ): Promise<MusicResult> {
   const section = await musicSection(config);
@@ -180,36 +190,54 @@ function bestTitle(titles: string[], name: string): string | undefined {
 }
 
 /** The key of the library section named in the config. */
-async function musicSection(config: Config): Promise<string> {
+async function musicSection(config: PlexFields): Promise<string> {
   const json = (await get(config, "/library/sections")) as {
     MediaContainer?: { Directory?: (Entry & { key: string })[] };
   };
-  const wanted = normalize(config.plexMusicSection);
+  const sectionName = config.musicSection ?? "Music";
+  const wanted = normalize(sectionName);
   const section = json.MediaContainer?.Directory?.find(
     (entry) => entry.type === "artist" && normalize(entry.title) === wanted,
   );
   if (!section)
-    throw new PlexError(
-      `No music library section called ${config.plexMusicSection}`,
-    );
+    throw new PlexError(`No music library section called ${sectionName}`);
   return section.key;
 }
 
+/** The most of a Plex answer that is read; a music library listing is far smaller. */
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+/** The whole request, connection to last byte; the socket timeout alone only catches silence. */
+const DEADLINE_MS = 10_000;
+
 /**
  * GET against the Plex server. Plex serves a certificate issued for a *.plex.direct name, not the LAN
- * host, so with PLEX_TLS_NAME the certificate is checked against that name instead of the URL's host.
+ * host, so with a TLS name the certificate is checked against that name instead of the URL's host.
  * The CA chain is always verified. The token travels in a header and appears in no message or log.
+ * The URL is the person's own setting, so what reaches the tool result is generic ("Plex unreachable"): the
+ * cause (error name and code only) goes to the log, never the message, host or response body.
  */
-function get(config: Config, path: string): Promise<Container> {
+function get(config: PlexFields, path: string): Promise<Container> {
   return new Promise((resolve, reject) => {
-    const tlsName = config.plexTlsName;
+    const tlsName = config.tlsName;
+    let settled = false;
+    const fail = (message: string, detail: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      log("plex_request_failed", { detail });
+      req.destroy();
+      reject(new PlexError(message));
+    };
+    const failed = (e: NodeJS.ErrnoException) =>
+      fail("Plex unreachable", e.code ? `${e.name} ${e.code}` : e.name);
+
     const req = request(
-      new URL(path, config.plexUrl),
+      new URL(path, config.url),
       {
         method: "GET",
         headers: {
           accept: "application/json",
-          "x-plex-token": config.plexToken ?? "",
+          "x-plex-token": config.token,
           "x-plex-product": "Samu",
         },
         timeout: 5_000,
@@ -224,33 +252,41 @@ function get(config: Config, path: string): Promise<Container> {
       },
       (res) => {
         const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("error", (e) =>
-          reject(new PlexError(`Plex unreachable: ${e.message}`)),
-        );
-        res.on("end", () => {
-          if (
-            !res.statusCode ||
-            res.statusCode < 200 ||
-            res.statusCode >= 300
-          ) {
-            return reject(new PlexError(`Plex returned ${res.statusCode}`));
-          }
-          try {
-            resolve(
-              JSON.parse(Buffer.concat(chunks).toString("utf8")) as Container,
+        let size = 0;
+        res.on("data", (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > MAX_BODY_BYTES)
+            return fail(
+              "Plex returned an unexpected response",
+              "body too large",
             );
+          chunks.push(chunk);
+        });
+        res.on("error", failed);
+        res.on("end", () => {
+          if (settled) return;
+          if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300)
+            return fail(`Plex answered ${res.statusCode}`, "bad status");
+          try {
+            const json = JSON.parse(
+              Buffer.concat(chunks).toString("utf8"),
+            ) as Container;
+            settled = true;
+            clearTimeout(deadline);
+            resolve(json);
           } catch {
-            reject(new PlexError("Plex returned unreadable data"));
+            fail("Plex returned an unexpected response", "bad json");
           }
         });
       },
     );
-    req.on("timeout", () => req.destroy(new Error("timed out")));
-    // A failed connection to every address is an AggregateError with an empty message; the code says why.
-    req.on("error", (e: NodeJS.ErrnoException) =>
-      reject(new PlexError(`Plex unreachable: ${e.code ?? e.message}`)),
+    const deadline = setTimeout(
+      () => fail("Plex unreachable", "deadline"),
+      DEADLINE_MS,
     );
+    req.on("timeout", () => fail("Plex unreachable", "socket timeout"));
+    // A failed connection to every address is an AggregateError with an empty message; the code says why.
+    req.on("error", failed);
     req.end();
   });
 }

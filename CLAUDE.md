@@ -2,7 +2,7 @@
 
 The assistant is named **Samu**: the app's name and how it introduces itself. Bylines and any about text use "Samu by Mahasamuha".
 
-Personal Android voice assistant, sideloaded onto one Pixel 8 (Android 17, API 37). It replaces Google Assistant for one user. A hosted LLM (Anthropic) sits behind a self-hosted gateway pair that handles spend tracking and caps.
+Personal Android voice assistant, sideloaded onto one Pixel 8 (Android 17, API 37). It replaces Google Assistant for one user; phase 4 adds a second person on their own phone. A hosted LLM (Anthropic) sits behind a self-hosted gateway pair that handles spend tracking and caps.
 
 The full design and its rationale are in `docs/plan.md`. Read it before making architectural choices. If something here conflicts with it, the plan wins. If the plan looks wrong, say so; don't silently diverge.
 
@@ -12,7 +12,9 @@ The full design and its rationale are in `docs/plan.md`. Read it before making a
 app/       Android app — Kotlin, Jetpack Compose, Gradle (Kotlin DSL)
 gateway/   Auth gateway — TypeScript on Node, pnpm
 mcp/       MCP server for remote tools (web search) — TypeScript on Node, pnpm
-deploy/    Server-side config: compose files for gateway + Bifrost, reverse proxy snippets, env templates (placeholders only)
+server-kit/  Shared server code (token verifier, errors, config and HTTP helpers, test helpers) — TypeScript, pnpm; linked by gateway/, mcp/ and accounts/
+accounts/  Accounts service (phase 4): principals, credentials, grants, OAuth connections — TypeScript on Node, pnpm, Postgres via Drizzle
+deploy/    Server-side config: compose files for gateway + Bifrost + MCP (+ accounts and Postgres in phase 4), reverse proxy snippets, env templates (placeholders only)
 docs/      plan.md and any design notes
 skills/    SKILL.md instruction bundles (plan §4b); bundled into the app (delivery: app) or served as drafts (delivery: server)
 capabilities/  capabilities.json: groups tools into capabilities (phase 3.5); bundled into the app (local, hybrid) and served by mcp/ (hybrid, server)
@@ -22,18 +24,19 @@ These are independent build units. Don't introduce a monorepo tool unless one is
 
 ## Architecture in one paragraph
 
-The phone holds the default assistant role (`VoiceInteractionService`). A gesture opens a session panel. The phone does on-device STT, then sends an OpenAI Responses API request with an Authentik-issued bearer token to the public auth gateway. The gateway validates the JWT (JWKS signature, iss, aud, exp), rate-limits, attaches the phone's Bifrost virtual key, and streams the request to Bifrost. Bifrost is on a private network only; it enforces budget and model allowlist and talks to Anthropic. Tool calls come back to the phone and run there: contacts lookup, calls, SMS, and Open-Meteo weather as a fallback. Remote tools (web search via the Brave Search API, weather via Pirate Weather) are served by an MCP server on the same private network, reached through the gateway's `/mcp` route; the phone still runs the tool loop. The answer is spoken with on-device TTS.
+The phone holds the default assistant role (`VoiceInteractionService`). A gesture opens a session panel. The phone does on-device STT, then sends an OpenAI Responses API request with an Authentik-issued bearer token to the public auth gateway. The gateway validates the JWT (JWKS signature, iss, aud, exp), rate-limits, attaches the phone's Bifrost virtual key, and streams the request to Bifrost. The gateway reaches Bifrost only through `bifrost-filter`, a small nginx proxy that allows only `POST /v1/responses`. Bifrost is on a private network only; it enforces budget and model allowlist and talks to Anthropic. Tool calls come back to the phone and run there: contacts lookup, calls, SMS, and Open-Meteo weather as a fallback. Remote tools (web search via the Brave Search API, weather via Pirate Weather) are served by an MCP server on the same private network, reached through the gateway's `/mcp` route; the phone still runs the tool loop. The answer is spoken with on-device TTS. Phase 4 (`docs/phase4-plan.md`) adds a private accounts service: the gateway looks up each person's virtual key there, forwards the user's token to the MCP server and accounts (each re-verifies it), and the MCP server resolves each person's stored credentials per request.
 
 ## Non-negotiables
 
-- No provider API keys or Bifrost keys on the phone. The app holds only issuer URL, client ID, and gateway base URL(s).
-- Bifrost is never internet-reachable. Only the auth gateway is exposed.
-- The gateway keeps its public surface minimal: an explicit allowlist of routes, each added deliberately and recorded in the plan, all requiring a valid token except the health check. Everything else returns 404. Today the allowlist is `POST /v1/responses`, `POST /mcp`, and `GET /healthz`.
+- No provider API keys or Bifrost keys on the phone. The app holds only issuer URL, client ID, and gateway base URL(s). Keys a person enters on the phone are sent once, write-only, and never read back by any API.
+- Bifrost is never internet-reachable. Only the auth gateway is exposed, and the gateway reaches Bifrost only through the filter proxy (`POST /v1/responses` only), never its admin API. The same goes for the MCP server and the accounts service; the MCP server never reaches Bifrost or the database.
+- The gateway keeps its public surface minimal: an explicit allowlist of routes, each added deliberately and recorded in the plan, all requiring a valid token except the health check. Everything else returns 404. Today the allowlist is `POST /v1/responses`, `POST /mcp`, `GET /connectors`, `PUT /credentials/{connector}`, `DELETE /credentials/{connector}`, `GET /grants`, `POST /grants`, `DELETE /grants/{grantId}`, and `GET /healthz`. Phase 4 adds the rest of the routes in `docs/phase4-api.md` §2, each when its work package ships; `GET /connect/callback` and `GET /oauth/client-metadata.json` are public.
 - The gateway streams responses through without buffering (SSE pass-through) and forwards only `content-type` from upstream. Bifrost must keep `extra_fields_placement: "headers"`, or its response bodies leak provider account IDs (`docs/phase2-notes.md`).
 - Side effects follow the confirmation policy in plan §2: SMS always confirmed; calls announced, and confirmed when the contact match is ambiguous or the session has read outside content (search, weather).
 - STT, TTS, and the LLM endpoint each sit behind an interface so implementations can be swapped.
 - Endpoints are configured as a list, even though v1 uses one.
 - v1 calls the LLM only while the phone is unlocked.
+- (Phase 4) Downstream services trust no principal header: each verifies the user's token itself. OAuth connections are never shareable; only API-key credentials have grants.
 
 ## Infrastructure specifics stay out of the repo
 
@@ -58,8 +61,8 @@ No infrastructure specifics go into tracked files or commit messages. This cover
 **TypeScript (gateway)**
 - Strict mode, ESM, async/await, pnpm.
 - Keep dependencies minimal. Suggested: `jose` for JWT/JWKS (`createRemoteJWKSet` + `jwtVerify`), and Node's built-in `fetch` or `undici` for upstream streaming. Pick a small HTTP layer (plain `node:http` or Hono); no Express middleware sprawl.
-- State is limited to the in-memory rate limiter and the debug-logging toggle. Both may reset on restart.
-- Config comes entirely from env: `ISSUER_URL`, `JWKS_URL` (optional, discovered from the issuer if absent), `AUDIENCE`, `UPSTREAM_URL`, `UPSTREAM_VIRTUAL_KEY`, `RATE_LIMIT_*`, `LOG_BODY_RETENTION`, `PORT`.
+- State is limited to the in-memory rate limiters, the debug-logging toggle, a 60 s per-subject virtual-key cache, and a per-subject internal-token cache (until 10 s before expiry). All may reset on restart.
+- Config comes entirely from env: `ISSUER_URL`, `JWKS_URL` (optional, discovered from the issuer if absent), `AUDIENCE`, `UPSTREAM_URL`, `MCP_URL`, `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`, `RATE_LIMIT_*` (including `RATE_LIMIT_WRITE_PER_MINUTE` and `RATE_LIMIT_WRITE_BURST` for credential writes), `LOG_BODY_RETENTION`, `LOG_BODY_SUBJECTS`, `PORT` (phase 4 removed `UPSTREAM_VIRTUAL_KEY`; later additions in `docs/phase4-api.md` §9).
 
 **Kotlin (app)**
 - Compose for UI and coroutines for async. Don't introduce RxJava.
@@ -72,12 +75,12 @@ No infrastructure specifics go into tracked files or commit messages. This cover
 ## Android 17 gotchas (details in plan §3)
 
 - **Audio while not visible fails silently** for audio played in our own process. Platform `TextToSpeech` is not affected: the engine plays in its own process, and on-device testing showed speech continuing after the panel closed with no foreground service (`docs/phase1-notes.md`). Recheck if we ever play audio ourselves (e.g. cloud TTS through `AudioTrack`).
-- **Background activity launches are restricted.** Fire `ACTION_CALL` and other activity launches while the session is visible.
+- **Background activity launches are restricted.** Fire activity launches (navigation, dialer, and so on) while the session is visible. Calls don't use an `ACTION_CALL` activity: they go through `TelecomManager.placeCall`, because a chooser (another app also handles `ACTION_CALL`) opened behind the panel (`PlaceCallTool.kt`). Emergency numbers open the dialer (`ACTION_DIAL`).
 - **Contacts:** some account columns moved off `ContactsContract.Data`. Read them from `RawContacts`.
 
 ## Current phase
 
-Phases 1–3 are done (`docs/phase1-notes.md`, `docs/phase2-notes.md`, `docs/phase3-notes.md`): invocation, the gateway + Bifrost voice round trip, and the tools-and-skills design in plan §4b, including the MCP server (web search, Pirate Weather). Two security review rounds have been fixed and checked on device. **The server side is deployed on the home server**: the gateway and MCP images are published to Docker Hub by `.github/workflows/images.yml` and pulled there (`deploy/README.md`); the dev stack on the workstation is stopped. **In progress: phase 3.5, capabilities and late binding** (`docs/phase3.5-plan.md`): a capability manifest in `capabilities/`, a `capability://index` MCP resource cached on the phone, and eager/lazy binding through `use_capability`. Then phase 4, principals, credentials and connectors (`docs/phase4-plan.md`); screen context moved to phase 5. Draft skills reach the phone through the capability index once a draft exists. The phase 1 and phase 2 sections below are kept as the original briefs.
+Phases 1–3 are done (`docs/phase1-notes.md`, `docs/phase2-notes.md`, `docs/phase3-notes.md`): invocation, the gateway + Bifrost voice round trip, and the tools-and-skills design in plan §4b, including the MCP server (web search, Pirate Weather). Two security review rounds have been fixed and checked on device. **The server side is deployed on the home server**: the gateway, MCP and accounts images are published to Docker Hub by `.github/workflows/images.yml` and pulled there (`deploy/README.md`); the dev stack on the workstation is stopped. Phase 3.5, capabilities and late binding, is done (`docs/phase3.5-plan.md`, `docs/phase3.5-notes.md`). **In progress: phase 4, principals, credentials and connectors** (`docs/phase4-plan.md`), started 2026-11-30. Work packages and order: `docs/phase4-implementation.md` (done 2026-11-30: WP-K kickoff docs, WP-1 the accounts scaffold, WP-2 per-person virtual keys, the review-fix round (hardening, a Bifrost filter proxy, a shared server package) and WP-3, API-key credentials with the internal token between gateway and MCP; built 2026-11-30, deploy and on-device check pending: WP-4 grants and WP-5 the app's connections and grants screens; WP-6, the OAuth connect flow, is next). Every WP codes against `docs/phase4-api.md`; change the contract there first. Verifications V1 (Bifrost admin API) and V2 (token claims) are done (`docs/phase4-notes.md`). Screen context moved to phase 5. Draft skills reach the phone through the capability index once a draft exists. The phase 1 and phase 2 sections below are kept as the original briefs.
 
 ### Phase 1 — Prove invocation
 

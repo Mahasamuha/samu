@@ -1,6 +1,6 @@
 # Phase 3.5 implementation plan: capabilities and late-bound tools
 
-Status: in progress, 2026-10-31 (revised the same day: ownership tiers, on-device cache, optional tools). Phase 4's implementation plan (`docs/phase4-implementation.md`) builds on this.
+Status: done 2026-11-30 (verified on device 2026-11-01, `docs/phase3.5-notes.md`; in daily use since). Planned 2026-10-31 (revised the same day: ownership tiers, on-device cache, optional tools). Phase 4's implementation plan (`docs/phase4-implementation.md`) builds on this.
 
 ## Context
 

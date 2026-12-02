@@ -1,9 +1,15 @@
-# Development: build the gateway and MCP images from this checkout instead of pulling them.
+# Development: build the gateway, MCP and accounts images from this checkout instead of pulling them.
 #   docker compose -f compose.yaml -f compose.build.yaml up -d --build
 services:
   gateway:
-    build: ../gateway
+    build:
+      context: ..
+      dockerfile: gateway/Dockerfile
   mcp:
     build:
       context: ..
       dockerfile: mcp/Dockerfile
+  accounts:
+    build:
+      context: ..
+      dockerfile: accounts/Dockerfile

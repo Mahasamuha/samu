@@ -13,12 +13,13 @@
     "typecheck": "tsc -p . --noEmit && tsc -p test --noEmit",
     "test": "rm -rf build-test && tsc -p test && node --test \"build-test/test/**/*.test.js\"",
     "start": "node dist/index.js",
-    "lint": "oxlint --type-aware src test",
-    "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "lint": "oxlint -c ../.oxlintrc.json --type-aware src test",
+    "format": "prettier --write --ignore-path ../.prettierignore .",
+    "format:check": "prettier --check --ignore-path ../.prettierignore ."
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",
+    "@samu/server-kit": "link:../server-kit",
     "zod": "4.6.5"
   },
   "devDependencies": {

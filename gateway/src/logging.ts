@@ -1,11 +1,6 @@
 import { appendFile, mkdir, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
-
-export function log(event: string, fields: Record<string, unknown> = {}): void {
-  console.log(
-    JSON.stringify({ time: new Date().toISOString(), event, ...fields }),
-  );
-}
+import { log } from "@samu/server-kit";
 
 /**
  * Server-side debug toggle (SIGUSR2). While on, body logs include raw upstream events.

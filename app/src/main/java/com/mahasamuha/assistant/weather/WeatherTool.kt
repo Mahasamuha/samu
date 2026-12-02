@@ -3,6 +3,7 @@ package com.mahasamuha.assistant.weather
 import com.mahasamuha.assistant.llm.ToolAnnotations
 import com.mahasamuha.assistant.llm.ToolDefinition
 import com.mahasamuha.assistant.tools.ReadOnlyTool
+import com.mahasamuha.assistant.tools.objectSchema
 import com.mahasamuha.assistant.voice.LocationSource
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,34 +36,15 @@ class WeatherTool(
                     "and end_day for a range, such as a weekend: a summary per day. Forecasts reach " +
                     "${OpenMeteoWeather.MAX_DAYS - 1} days ahead. Use this for every weather question instead of web search.",
             inputSchema =
-                JSONObject()
-                    .put("type", "object")
-                    .put(
-                        "properties",
-                        JSONObject()
-                            .put(
-                                "place",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("description", "A city or place name. Omit it for the user's current location."),
-                            ).put(
-                                "day",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("format", "date")
-                                    .put(
-                                        "description",
-                                        "The date asked about, as YYYY-MM-DD, worked out from the current date. " +
-                                            "Omit it for now, today, or tonight.",
-                                    ),
-                            ).put(
-                                "end_day",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("format", "date")
-                                    .put("description", "The last date of a range, as YYYY-MM-DD, with day as the first."),
-                            ),
-                    ).put("additionalProperties", false),
+                objectSchema {
+                    string("place", "A city or place name. Omit it for the user's current location.")
+                    string(
+                        "day",
+                        "The date asked about, as YYYY-MM-DD, worked out from the current date. Omit it for now, today, or tonight.",
+                        format = "date",
+                    )
+                    string("end_day", "The last date of a range, as YYYY-MM-DD, with day as the first.", format = "date")
+                },
             annotations = ToolAnnotations(title = "Weather", readOnlyHint = true, openWorldHint = true),
         )
 

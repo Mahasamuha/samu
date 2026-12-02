@@ -4,6 +4,9 @@ import android.net.Uri
 import android.util.Log
 import com.mahasamuha.assistant.BuildConfig
 import com.mahasamuha.assistant.auth.AuthManager
+import com.mahasamuha.assistant.net.gatewayBase
+import com.mahasamuha.assistant.net.openConnection
+import com.mahasamuha.assistant.net.writeJson
 import com.mahasamuha.assistant.voice.TAG
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -16,7 +19,6 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * The OpenAI Responses API (`/v1/responses`), streamed through the auth gateway, with function tools. Its
@@ -35,8 +37,14 @@ class GatewayChatClient(
     ): Flow<ChatEvent> =
         callbackFlow {
             val token = auth.freshAccessToken()
-            // v1 uses the first gateway; the list leaves room for a fallback.
-            val connection = URL("${gateways().first()}/v1/responses").openConnection() as HttpURLConnection
+            val connection =
+                openConnection(
+                    "${gatewayBase(gateways)}/v1/responses",
+                    method = "POST",
+                    readTimeoutMs = 60_000,
+                    bearerToken = token,
+                    headers = mapOf("accept" to "text/event-stream"),
+                )
 
             // An unreachable server often still accepts the connection (the reverse proxy answers) and then
             // sends nothing, so the read timeout alone would leave the user waiting a minute. The gateway
@@ -50,15 +58,7 @@ class GatewayChatClient(
 
             launch(Dispatchers.IO) {
                 try {
-                    connection.requestMethod = "POST"
-                    connection.connectTimeout = 5_000
-                    connection.readTimeout = 60_000
-                    connection.instanceFollowRedirects = false // the gateway never redirects; don't send the token elsewhere
-                    connection.doOutput = true
-                    connection.setRequestProperty("content-type", "application/json")
-                    connection.setRequestProperty("accept", "text/event-stream")
-                    connection.setRequestProperty("authorization", "Bearer $token")
-                    connection.outputStream.use { it.write(requestBody(messages, options).toString().toByteArray()) }
+                    connection.writeJson(requestBody(messages, options))
 
                     val status = connection.responseCode
                     awaitingResponse.cancel()
@@ -77,8 +77,6 @@ class GatewayChatClient(
                         close(errorFor(status))
                         return@launch
                     }
-                    // Items are collected as each one finishes: in a streamed search, the LLM gateway's final
-                    // response.completed omits the web_search_call items (docs/phase3-notes.md).
                     // Items are collected as each one finishes rather than from response.completed, which the LLM
                     // gateway has been seen to leave incomplete in a stream (docs/phase3-notes.md).
                     val items = mutableListOf<JSONObject>()
@@ -213,9 +211,16 @@ private fun inputItems(message: ChatMessage): List<JSONObject> =
 internal fun errorFor(status: Int): ChatException =
     when (status) {
         401 -> ChatException.Unauthorized()
+
         402 -> ChatException.BudgetExceeded()
+
+        // reason no_model_access; the gateway sends no other 403 on this route
+        403 -> ChatException.NoModelAccess()
+
         429 -> ChatException.RateLimited()
+
         in 400..499 -> ChatException.Rejected(status)
+
         else -> ChatException.Unavailable("Gateway returned $status")
     }
 

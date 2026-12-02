@@ -1,5 +1,5 @@
-# Temporary access to the Bifrost dashboard (budgets, cost logs). The dashboard has no login here,
-# so it is bound to loopback only; reach it over an SSH tunnel and take it down when done:
+# Temporary access to the Bifrost dashboard (budgets, cost logs). It asks for the admin login from
+# bifrost-admin.env, and is bound to loopback only anyway; reach it over an SSH tunnel and take it down when done:
 #   docker compose -f compose.yaml -f compose.admin.yaml up -d
 #   (with the proxy network: -f compose.yaml -f compose.proxy-network.yaml -f compose.admin.yaml)
 #   ssh -L 8081:127.0.0.1:8081 <home-server>   # then open http://localhost:8081

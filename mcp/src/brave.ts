@@ -1,4 +1,11 @@
+import { describeFetchError } from "@samu/server-kit";
 import type { Config } from "./config.js";
+
+/** The parts of the config a search reads. The API key comes from accounts, per person, and is passed separately. */
+export type SearchSettings = Pick<
+  Config,
+  "searchCountry" | "searchMaxChars" | "searchMaxPages"
+>;
 
 /** One page of a search result, trimmed for the model. */
 export interface SearchResult {
@@ -25,7 +32,8 @@ interface LlmContextResponse {
  * text budget, carry the answer.
  */
 export async function search(
-  config: Config,
+  config: SearchSettings,
+  apiKey: string,
   query: string,
 ): Promise<SearchResult[]> {
   const url = new URL("https://api.search.brave.com/res/v1/llm/context");
@@ -36,12 +44,14 @@ export async function search(
     response = await fetch(url, {
       headers: {
         accept: "application/json",
-        "x-subscription-token": config.braveApiKey,
+        "x-subscription-token": apiKey,
       },
       signal: AbortSignal.timeout(10_000),
     });
   } catch (e) {
-    throw new SearchError(`Search service unreachable: ${String(e)}`);
+    throw new SearchError(
+      `Search service unreachable: ${describeFetchError(e)}`,
+    );
   }
   if (!response.ok)
     throw new SearchError(`Search service returned ${response.status}`);

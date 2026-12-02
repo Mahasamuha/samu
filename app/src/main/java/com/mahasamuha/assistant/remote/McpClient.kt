@@ -4,15 +4,12 @@ import android.net.Uri
 import com.mahasamuha.assistant.auth.AuthManager
 import com.mahasamuha.assistant.llm.ToolAnnotations
 import com.mahasamuha.assistant.llm.ToolDefinition
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import com.mahasamuha.assistant.net.callJson
+import com.mahasamuha.assistant.net.gatewayBase
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.atomic.AtomicLong
 
 open class McpException(
@@ -67,61 +64,31 @@ class McpClient(
         params: JSONObject,
         maxBytes: Int = MAX_RESPONSE_BYTES,
     ): JSONObject {
-        val token = auth.freshAccessToken()
         val body =
             JSONObject()
                 .put("jsonrpc", "2.0")
                 .put("id", ids.incrementAndGet())
                 .put("method", method)
                 .put("params", params)
-        // v1 uses the first gateway; the list leaves room for a fallback.
-        val connection = URL("${gateways().first()}/mcp").openConnection() as HttpURLConnection
-        val response =
-            disconnectingOnCancel(connection) {
-                try {
-                    connection.requestMethod = "POST"
-                    connection.connectTimeout = 5_000
-                    connection.readTimeout = 30_000
-                    connection.instanceFollowRedirects = false // the gateway never redirects; don't send the token elsewhere
-                    connection.doOutput = true
-                    connection.setRequestProperty("content-type", "application/json")
-                    connection.setRequestProperty("accept", "application/json, text/event-stream")
-                    connection.setRequestProperty("mcp-protocol-version", PROTOCOL_VERSION)
-                    connection.setRequestProperty("authorization", "Bearer $token")
-                    connection.outputStream.use { it.write(body.toString().toByteArray()) }
-                    val status = connection.responseCode
-                    if (status != HttpURLConnection.HTTP_OK) throw McpException("MCP $method returned $status")
-                    // Capped: a tool result goes to the model, so an oversized one costs tokens on every later round.
-                    val bytes = connection.inputStream.use { it.readNBytes(maxBytes + 1) }
-                    if (bytes.size > maxBytes) throw McpException("MCP $method response is over $maxBytes bytes")
-                    bytes.toString(Charsets.UTF_8)
-                } catch (e: IOException) {
-                    throw McpException("MCP $method failed", e)
-                } finally {
-                    connection.disconnect()
-                }
-            }
-        return rpcResult(method, JSONObject(response))
-    }
-
-    /**
-     * Runs [exchange] on the IO dispatcher. A blocked read ignores coroutine cancellation, so a caller's
-     * timeout (e.g. a tool call) would otherwise wait for the full read timeout; on
-     * cancellation this disconnects, which ends the read at once.
-     */
-    private suspend fun <T> disconnectingOnCancel(
-        connection: HttpURLConnection,
-        exchange: () -> T,
-    ): T =
-        coroutineScope {
-            val call = async(Dispatchers.IO) { exchange() }
+        val reply =
             try {
-                call.await()
-            } catch (e: CancellationException) {
-                connection.disconnect()
-                throw e
+                callJson(
+                    "POST",
+                    "${gatewayBase(gateways)}/mcp",
+                    auth.freshAccessToken(),
+                    body,
+                    maxBytes,
+                    readTimeoutMs = 30_000,
+                    headers = mapOf("accept" to "application/json, text/event-stream", "mcp-protocol-version" to PROTOCOL_VERSION),
+                )
+            } catch (e: IOException) {
+                throw McpException("MCP $method failed", e)
             }
-        }
+        if (reply.status != HttpURLConnection.HTTP_OK) throw McpException("MCP $method returned ${reply.status}")
+        // Capped: a tool result goes to the model, so an oversized one costs tokens on every later round.
+        if (reply.truncated) throw McpException("MCP $method response is over $maxBytes bytes")
+        return rpcResult(method, JSONObject(reply.text))
+    }
 
     private companion object {
         const val PROTOCOL_VERSION = "2025-06-18"

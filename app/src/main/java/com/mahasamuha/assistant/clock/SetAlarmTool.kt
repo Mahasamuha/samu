@@ -8,6 +8,7 @@ import com.mahasamuha.assistant.llm.ToolDefinition
 import com.mahasamuha.assistant.tools.ActionTool
 import com.mahasamuha.assistant.tools.Confirmation
 import com.mahasamuha.assistant.tools.PendingAction
+import com.mahasamuha.assistant.tools.objectSchema
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalTime
@@ -35,42 +36,12 @@ class SetAlarmTool(
             name = "set_alarm",
             description = "Set an alarm in the phone's Clock app. The phone announces it.",
             inputSchema =
-                JSONObject()
-                    .put("type", "object")
-                    .put(
-                        "properties",
-                        JSONObject()
-                            .put(
-                                "hour",
-                                JSONObject()
-                                    .put("type", "integer")
-                                    .put("minimum", 0)
-                                    .put("maximum", 23)
-                                    .put("description", "Hour, 24-hour clock."),
-                            ).put(
-                                "minute",
-                                JSONObject()
-                                    .put("type", "integer")
-                                    .put("minimum", 0)
-                                    .put("maximum", 59),
-                            ).put(
-                                "days",
-                                JSONObject()
-                                    .put("type", "array")
-                                    .put(
-                                        "items",
-                                        JSONObject()
-                                            .put("type", "string")
-                                            .put("enum", JSONArray(week.map { it.id })),
-                                    ).put("description", "Only for a repeating alarm. Omit for a one-time alarm."),
-                            ).put(
-                                "label",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("description", "Only when the user names the alarm, e.g. \"wake up\". Omit otherwise."),
-                            ),
-                    ).put("required", JSONArray().put("hour").put("minute"))
-                    .put("additionalProperties", false),
+                objectSchema {
+                    integer("hour", "Hour, 24-hour clock.", required = true, minimum = 0, maximum = 23)
+                    integer("minute", required = true, minimum = 0, maximum = 59)
+                    enumArray("days", week.map { it.id }, "Only for a repeating alarm. Omit for a one-time alarm.")
+                    string("label", "Only when the user names the alarm, e.g. \"wake up\". Omit otherwise.")
+                },
             // An alarm changes nothing that matters and is easy to delete; it's set at once and reported.
             annotations = ToolAnnotations(title = "Alarm", readOnlyHint = false, destructiveHint = false, openWorldHint = false),
         )

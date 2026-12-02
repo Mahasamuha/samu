@@ -101,6 +101,7 @@ class GatewayChatClientTest {
     fun statusCodesMapToTheExceptionsTheSessionSpeaks() {
         assertTrue(errorFor(401) is ChatException.Unauthorized)
         assertTrue(errorFor(402) is ChatException.BudgetExceeded)
+        assertTrue(errorFor(403) is ChatException.NoModelAccess)
         assertTrue(errorFor(429) is ChatException.RateLimited)
         assertEquals(404, (errorFor(404) as ChatException.Rejected).status)
         assertEquals(400, (errorFor(400) as ChatException.Rejected).status)

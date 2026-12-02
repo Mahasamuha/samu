@@ -98,6 +98,9 @@ sealed class ChatException(
 
     class RateLimited : ChatException("Rate limited")
 
+    /** The signed-in person has no language model access (no usable key). */
+    class NoModelAccess : ChatException("No language model access")
+
     /** The request itself was refused (a bug on our side, not an outage). */
     class Rejected(
         val status: Int,

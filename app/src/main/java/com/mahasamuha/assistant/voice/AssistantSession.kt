@@ -215,6 +215,10 @@ class AssistantSession(
         audioManager.abandonAudioFocusRequest(sessionFocus)
         lifecycleRegistry.currentState = Lifecycle.State.CREATED
         super.onHide()
+        // Every open is a new conversation. Hiding without finishing (lock, home, back) kept this session, so
+        // the next open reused its history, transcript and tool list, and sent that history to the model even
+        // after a sign-out and a different person's sign-in. Finishing makes the system build a new session.
+        finish()
     }
 
     override fun onDestroy() {

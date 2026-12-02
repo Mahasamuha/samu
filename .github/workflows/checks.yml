@@ -1,6 +1,7 @@
 name: Checks
 
-# Style, lint, typecheck and unit tests for each build unit. Also called by images.yml, so an image is never published
+# Style, lint, typecheck and unit tests for each build unit, server-kit (shared by the three server units) included.
+# Also called by images.yml, so an image is never published
 # from a commit that fails them.
 on:
   push:
@@ -19,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        unit: [gateway, mcp]
+        unit: [server-kit, gateway, mcp, accounts]
     defaults:
       run:
         working-directory: ${{ matrix.unit }}
@@ -32,6 +33,14 @@ jobs:
 
       # The pnpm version comes from "packageManager" in package.json, as in the Dockerfiles.
       - run: corepack enable
+
+      # The other units link to server-kit (link:../server-kit) and read its compiled dist/, so build it first.
+      - name: Build server-kit
+        if: matrix.unit != 'server-kit'
+        working-directory: server-kit
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
 
       - run: pnpm install --frozen-lockfile
 

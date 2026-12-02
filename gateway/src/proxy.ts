@@ -1,8 +1,7 @@
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { describeFetchError, HttpError, log } from "@samu/server-kit";
 import type { ResponseCapture } from "./capture.js";
-import { HttpError } from "./errors.js";
-import { log } from "./logging.js";
 
 /** Status recorded when the client disconnects before the response completes. */
 export const CLIENT_CLOSED = 499;
@@ -11,6 +10,8 @@ export const CLIENT_CLOSED = 499;
 export interface Upstream {
   url: string;
   headers: Record<string, string>;
+  /** Called when upstream answers 401 or 403, i.e. rejects the credentials the gateway attached. */
+  onRejected?: () => void;
 }
 
 /** Request headers passed through from the phone; everything else (notably its token) stays here. */
@@ -55,22 +56,34 @@ export async function forward(
       });
     } catch (e) {
       if (abort.signal.aborted) return CLIENT_CLOSED;
-      log("upstream_unreachable", { requestId, error: String(e) });
-      throw new HttpError(502, "Upstream unavailable");
+      log("upstream_unreachable", { requestId, error: describeFetchError(e) });
+      throw new HttpError(
+        502,
+        "Upstream unavailable",
+        {},
+        "upstream_unavailable",
+      );
     }
 
     // Upstream auth failures are a server misconfiguration. Passed through, the phone would read them as its own token being rejected.
     if (upstream.status === 401 || upstream.status === 403) {
-      // The body says what's misconfigured; any key it echoes is redacted before it reaches the container log.
+      // The body says what's misconfigured; any key or token it echoes is redacted before it reaches the container log.
       const body = (await upstream.text())
         .slice(0, 500)
-        .replace(/sk-[\w-]+/g, "sk-<redacted>");
+        .replace(/sk-[\w-]+/g, "sk-<redacted>")
+        .replace(/eyJ[\w-]+\.[\w-]+\.[\w-]*/g, "<jwt-redacted>");
       log("upstream_rejected_gateway", {
         requestId,
         status: upstream.status,
         body,
       });
-      throw new HttpError(502, "Upstream rejected the request");
+      upstreamTarget.onRejected?.();
+      throw new HttpError(
+        502,
+        "Upstream rejected the request",
+        {},
+        "upstream_rejected",
+      );
     }
 
     const contentType =

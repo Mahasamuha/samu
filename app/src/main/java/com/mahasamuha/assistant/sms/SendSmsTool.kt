@@ -7,6 +7,7 @@ import com.mahasamuha.assistant.llm.ToolDefinition
 import com.mahasamuha.assistant.tools.ActionTool
 import com.mahasamuha.assistant.tools.Confirmation
 import com.mahasamuha.assistant.tools.PendingAction
+import com.mahasamuha.assistant.tools.objectSchema
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -27,24 +28,10 @@ class SendSmsTool(
                 "Send a text message from the user's phone. The phone reads it back to the user and sends " +
                     "it only after they confirm.",
             inputSchema =
-                JSONObject()
-                    .put("type", "object")
-                    .put(
-                        "properties",
-                        JSONObject()
-                            .put(
-                                "phone_number",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("description", "The recipient's number, from find_contact or as the user said it."),
-                            ).put(
-                                "message",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("description", "The text to send, worded as the user would write it."),
-                            ),
-                    ).put("required", JSONArray().put("phone_number").put("message"))
-                    .put("additionalProperties", false),
+                objectSchema {
+                    string("phone_number", "The recipient's number, from find_contact or as the user said it.", required = true)
+                    string("message", "The text to send, worded as the user would write it.", required = true)
+                },
             // Sending adds a message rather than changing or deleting anything, so not destructive; the
             // confirmation comes from this tool's Ask, not from the hint.
             annotations = ToolAnnotations(title = "Send text", readOnlyHint = false, destructiveHint = false, openWorldHint = true),

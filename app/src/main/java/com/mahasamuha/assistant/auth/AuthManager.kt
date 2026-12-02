@@ -69,7 +69,9 @@ class AuthManager(
         val request =
             AuthorizationRequest
                 .Builder(serviceConfig, config.clientId, ResponseTypeValues.CODE, config.redirectUri)
-                .setScopes("openid", "offline_access")
+                // `profile` gives the accounts service a display name for grant screens; people signed in before it was
+                // added keep working (their tokens just lack the scope) and get it on their next sign-in.
+                .setScopes("openid", "profile", "offline_access")
                 .build()
         return service.getAuthorizationRequestIntent(request)
     }

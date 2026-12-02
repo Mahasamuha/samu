@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
 import androidx.core.net.toUri
+import com.mahasamuha.assistant.accounts.AccountsClient
 import com.mahasamuha.assistant.auth.AuthManager
 import com.mahasamuha.assistant.auth.TokenStore
 import com.mahasamuha.assistant.calls.PlaceCallTool
@@ -30,6 +31,7 @@ import com.mahasamuha.assistant.music.SpeakerDirectory
 import com.mahasamuha.assistant.music.Symfonium
 import com.mahasamuha.assistant.navigation.NavigateTool
 import com.mahasamuha.assistant.navigation.SavedPlaces
+import com.mahasamuha.assistant.net.gatewayBase
 import com.mahasamuha.assistant.remote.McpClient
 import com.mahasamuha.assistant.remote.remoteTool
 import com.mahasamuha.assistant.skills.BundledSkills
@@ -68,6 +70,7 @@ class AssistantApp : Application() {
     private val weatherTool by lazy { WeatherTool(OpenMeteoWeather()::forecast, locationSource) }
     private val contacts by lazy { ContactDirectory(contentResolver, resources) }
     private val smsSender by lazy { SmsSender(this) }
+    val accountsClient by lazy { AccountsClient({ gatewayBase(gateways) }, auth::freshAccessToken) }
     private val mcpClient by lazy { McpClient(gateways, auth) }
     val bundledCapabilities by lazy { BundledCapabilities(assets) }
     val capabilityCache: CapabilityCache by lazy { CapabilityCache(noBackupFilesDir, auth, mcpClient) }

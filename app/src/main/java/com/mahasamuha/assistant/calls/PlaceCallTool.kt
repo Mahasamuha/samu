@@ -11,6 +11,7 @@ import com.mahasamuha.assistant.llm.ToolDefinition
 import com.mahasamuha.assistant.tools.ActionTool
 import com.mahasamuha.assistant.tools.Confirmation
 import com.mahasamuha.assistant.tools.PendingAction
+import com.mahasamuha.assistant.tools.objectSchema
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -41,27 +42,10 @@ class PlaceCallTool(
             name = "place_call",
             description = "Place a phone call from the user's phone. The phone announces the call or asks the user first.",
             inputSchema =
-                JSONObject()
-                    .put("type", "object")
-                    .put(
-                        "properties",
-                        JSONObject()
-                            .put(
-                                "phone_number",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("description", "The number to call, from find_contact or as the user said it."),
-                            ).put(
-                                "contact_name",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put(
-                                        "description",
-                                        "The contact's full name as find_contact returned it. Omit for a number the user said.",
-                                    ),
-                            ),
-                    ).put("required", JSONArray().put("phone_number"))
-                    .put("additionalProperties", false),
+                objectSchema {
+                    string("phone_number", "The number to call, from find_contact or as the user said it.", required = true)
+                    string("contact_name", "The contact's full name as find_contact returned it. Omit for a number the user said.")
+                },
             // Placing a call doesn't change or delete anything, so not destructive; it's announced or
             // confirmed by this tool regardless of the hint.
             annotations = ToolAnnotations(title = "Call", readOnlyHint = false, destructiveHint = false, openWorldHint = true),

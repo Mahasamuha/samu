@@ -1,0 +1,11 @@
+# The build context is the repo root (-f accounts/Dockerfile). Exclude everything, then allow only what the build needs.
+*
+!server-kit/package.json
+!server-kit/pnpm-lock.yaml
+!server-kit/tsconfig.json
+!server-kit/src
+!accounts/package.json
+!accounts/pnpm-lock.yaml
+!accounts/tsconfig.json
+!accounts/src
+!accounts/drizzle

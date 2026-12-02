@@ -1,28 +1,36 @@
 import { createServer } from "node:http";
+import {
+  InternalTokenVerifier,
+  log,
+  RemoteKeySource,
+  shutdownOnSignal,
+} from "@samu/server-kit";
 import { loadCatalog } from "./capabilities.js";
 import { loadConfig } from "./config.js";
-import { createHandlers, log, send } from "./server.js";
+import { AccountsCredentials } from "./credentials.js";
+import { createHandlers } from "./server.js";
 
 const config = loadConfig();
 const catalog = loadCatalog();
-const { handle } = createHandlers(config, catalog);
+const { handle } = createHandlers(config, catalog, {
+  // Internal tokens only: the user's token never reaches this service. Keys come from accounts, cached and
+  // refetched on an unknown kid.
+  verifier: new InternalTokenVerifier(
+    new RemoteKeySource({
+      baseUrl: config.accountsUrl,
+      serviceToken: config.accountsMcpToken,
+    }),
+  ),
+  credentials: new AccountsCredentials({
+    baseUrl: config.accountsUrl,
+    serviceToken: config.accountsMcpToken,
+  }),
+});
 
 // Routes: see handle() in server.ts.
-const httpServer = createServer((req, res) => {
-  handle(req, res).catch((e: unknown) => {
-    log("unhandled_error", { error: e instanceof Error ? e.stack : String(e) });
-    if (!res.headersSent) send(res, 500, { error: "Internal error" });
-    else res.destroy();
-  });
-});
+const httpServer = createServer((req, res) => void handle(req, res));
 httpServer.listen(config.port, () =>
   log("listening", { version: config.version, port: config.port }),
 );
 
-for (const signal of ["SIGTERM", "SIGINT"] as const) {
-  process.on(signal, () => {
-    log("shutdown", { signal });
-    httpServer.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 10_000).unref();
-  });
-}
+shutdownOnSignal(httpServer);
