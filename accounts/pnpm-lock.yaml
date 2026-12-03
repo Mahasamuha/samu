@@ -17,6 +17,9 @@ importers:
       jose:
         specifier: 6.2.12
         version: 6.2.12
+      oauth4webapi:
+        specifier: 3.8.9
+        version: 3.8.9
       pg:
         specifier: 8.23.1
         version: 8.23.1
@@ -906,6 +909,9 @@ packages:
   jose@6.2.12:
     resolution: {integrity: sha512-9NiFmJEex0sy2Dk58j2UGBSHgUs2ypF9eZSu4L6vjOX3Dp96Sw1F3uL+H+D1sx02jZZdzUT0HgvCy59CuvXcWw==}
 
+  oauth4webapi@3.8.9:
+    resolution: {integrity: sha512-gyn4jpaxyYFm1epl3mwqc1sFShLjT9eq/63JW+Nvk286Lz6FC72pVv/SyhJHxo+sQiHEcjIHs4TtFKX/+Md07A==}
+
   oxlint-tsgolint@7.0.2005:
     resolution: {integrity: sha512-6ccPGu4u4J9bwYPHXBFPee3RZrX3BboRdU7k14zRDDB1lvN3O7J/vPRFdaEfa1+CWx4xnQQOp4ctoaF66oO0uw==}
     hasBin: true
@@ -1495,6 +1501,8 @@ snapshots:
       resolve-pkg-maps: 1.0.0
 
   jose@6.2.12: {}
+
+  oauth4webapi@3.8.9: {}
 
   oxlint-tsgolint@7.0.2005:
     optionalDependencies:

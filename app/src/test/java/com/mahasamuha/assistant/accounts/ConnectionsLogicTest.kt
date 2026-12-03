@@ -2,6 +2,7 @@ package com.mahasamuha.assistant.accounts
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -136,5 +137,111 @@ class ConnectionsLogicTest {
         val plex = listOf(CredentialField("url", "Server URL", secret = false, required = true))
         assertEquals(listOf("Server URL must start with https://"), fieldProblems(plex, mapOf("url" to "http://plex"), "plex"))
         assertTrue(fieldProblems(plex, mapOf("url" to "https://plex"), "plex").isEmpty())
+    }
+
+    @Test
+    fun oauthRowsOfferOneActionPerStatus() {
+        fun action(status: ConnectorStatus) = oauthAction(connector(status, AuthKind.OAuthMcp))
+        assertEquals(OAuthAction.Connect, action(ConnectorStatus.Available))
+        assertEquals(OAuthAction.Reconnect, action(ConnectorStatus.NeedsReconnect))
+        assertEquals(OAuthAction.Disconnect, action(ConnectorStatus.Own))
+        assertNull(action(ConnectorStatus.Unavailable))
+        assertNull(action(ConnectorStatus.Shared))
+        assertNull(oauthAction(connector(ConnectorStatus.Available, AuthKind.ApiKey)))
+        assertNull(oauthAction(connector(ConnectorStatus.Own, AuthKind.None)))
+        assertNull(oauthAction(connector(ConnectorStatus.Available, AuthKind.Unknown)))
+        assertEquals("reconnect", OAuthAction.Reconnect.label)
+    }
+
+    @Test
+    fun redirectParsingKeepsOnlyTheFourParametersAndDecodesThem() {
+        val r =
+            parseConnectRedirect(
+                "com.mahasamuha.assistant.connect:/callback?state=a%2Bb&code=c1&iss=https%3A%2F%2Fas.example&x=1&state=again",
+            )!!
+        assertEquals("a+b", r.state)
+        assertEquals("c1", r.code)
+        assertEquals("https://as.example", r.iss)
+        assertNull(r.error)
+        val denied = parseConnectRedirect("com.mahasamuha.assistant.connect:/callback?error=access_denied&state=s")!!
+        assertEquals("access_denied", denied.error)
+        assertNull(denied.code)
+    }
+
+    @Test
+    fun redirectParsingRejectsLookalikesAndMissingState() {
+        assertNull(parseConnectRedirect(null))
+        assertNull(parseConnectRedirect("not a uri at all"))
+        assertNull(parseConnectRedirect("com.mahasamuha.assistant:/callback?state=s"))
+        assertNull(parseConnectRedirect("https://evil.example/callback?state=s"))
+        assertNull(parseConnectRedirect("com.mahasamuha.assistant.connect:/other?state=s"))
+        assertNull(parseConnectRedirect("com.mahasamuha.assistant.connect:/callback?code=c"))
+        assertNull(parseConnectRedirect("com.mahasamuha.assistant.connect:/callback?state="))
+        assertNull(parseConnectRedirect("com.mahasamuha.assistant.connect:/callback"))
+    }
+
+    @Test
+    fun redirectToStringHoldsNoValues() {
+        assertEquals("ConnectRedirect", ConnectRedirect("secret-state", "secret-code").toString())
+    }
+
+    @Test
+    fun pendingConnectIsTakenOnceByItsOwnState() {
+        val pending = PendingConnect()
+        assertNull(pending.take("s1"))
+        pending.set("s1", "constellation")
+        assertEquals("constellation", pending.take("s1"))
+        assertNull(pending.take("s1"))
+    }
+
+    @Test
+    fun aRedirectWithAnotherStateDoesNotConsumeThePendingFlow() {
+        val pending = PendingConnect()
+        pending.set("s1", "constellation")
+        assertNull(pending.take("forged"))
+        assertEquals("constellation", pending.take("s1"))
+    }
+
+    @Test
+    fun aNewFlowReplacesTheOldOne() {
+        val pending = PendingConnect()
+        pending.set("s1", "constellation")
+        pending.set("s2", "constellation")
+        assertNull(pending.take("s1"))
+        assertEquals("constellation", pending.take("s2"))
+    }
+
+    @Test
+    fun authorizationStateIsReadFromTheUrl() {
+        assertEquals("a+b", authorizationState("https://as.example/authorize?client_id=c&state=a%2Bb&scope=x"))
+        assertEquals("s", authorizationState("https://as.example/authorize?state=s&state=other"))
+        assertNull(authorizationState("https://as.example/authorize?client_id=c"))
+        assertNull(authorizationState("https://as.example/authorize?state="))
+        assertNull(authorizationState("not a url"))
+    }
+
+    @Test
+    fun connectErrorsHaveTheirOwnMessages() {
+        fun message(reason: String) = describeError(AccountsException(502, reason, "x"))
+        assertEquals("That sign-in expired or was already used, try again", message("invalid_state"))
+        assertEquals("Sign-in was declined", message("authorization_denied"))
+        assertEquals("The sign-in answer came from an unexpected server", message("issuer_mismatch"))
+        assertEquals("Couldn't finish connecting, try again", message("token_exchange_failed"))
+        assertEquals("Couldn't reach that service's sign-in", message("upstream_discovery_failed"))
+        assertEquals("That connector isn't set up on the server", message("connector_unavailable"))
+        assertEquals("That connector doesn't connect that way", message("wrong_auth_kind"))
+    }
+
+    @Test
+    fun onlyHttpsAuthorizationUrlsPass() {
+        assertEquals("https://auth.example/authorize?x=1", requireHttpsUrl("https://auth.example/authorize?x=1"))
+        listOf("", "http://auth.example/a", "javascript:alert(1)", "intent://x", "https://").forEach {
+            try {
+                requireHttpsUrl(it)
+                org.junit.Assert.fail("accepted $it")
+            } catch (e: AccountsException) {
+                assertEquals("bad_response", e.reason)
+            }
+        }
     }
 }

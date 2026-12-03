@@ -15,6 +15,12 @@ import {
 import type { InternalKey } from "@samu/server-kit";
 import type { CleanupStore } from "../cleanup.js";
 import type {
+  ClaimedPending,
+  ConnectStore,
+  NewConnection,
+  NewPending,
+} from "../connect.js";
+import type {
   CredentialRow,
   CredentialStore,
   CredentialTx,
@@ -26,6 +32,13 @@ import type {
   GrantTx,
   PrincipalSummary,
 } from "../grants.js";
+import type {
+  ConnectionRecord,
+  ConnectionStatus,
+  ConnectionTx,
+  OAuthConnectionStore,
+} from "../oauthConnections.js";
+import type { TokenSet } from "../oauth.js";
 import type { Principal, PrincipalStore } from "../principals.js";
 import type { ProviderKeyStore } from "../providerKeys.js";
 import type { EncryptedTable, ReencryptStore } from "../reencrypt.js";
@@ -53,6 +66,21 @@ type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 const utcNow = sql`(now() AT TIME ZONE 'UTC')`;
 
+/**
+ * Takes the transaction-scoped advisory lock of a principal's connection for a connector (docs/phase4-api.md §8).
+ * Refresh, delete and reconnect all take it, keyed by the pair because a first connection has no row yet.
+ * hashtextextended maps the key to the 64-bit integer the lock needs.
+ */
+async function lockConnection(
+  trx: Tx,
+  principalId: string,
+  connectorId: string,
+): Promise<void> {
+  await trx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`oauth-connection:${principalId}:${connectorId}`}, 0))`,
+  );
+}
+
 /** The Drizzle implementation of the stores the services are written against. Encrypts and decrypts at this edge. */
 export class DrizzleStore
   implements
@@ -64,7 +92,9 @@ export class DrizzleStore
     SigningKeyStore,
     CleanupStore,
     ReencryptStore,
-    ProviderKeyStore
+    ProviderKeyStore,
+    ConnectStore,
+    OAuthConnectionStore
 {
   constructor(
     private readonly db: Database,
@@ -369,6 +399,265 @@ export class DrizzleStore
       .where(lt(oauthPending.keyVersion, this.keys.currentVersion))
       .returning({ hash: oauthPending.stateHash });
     return rows.length;
+  }
+
+  async insertPending(pending: NewPending): Promise<void> {
+    const sealed = this.keys.encrypt(Buffer.from(pending.verifier, "utf8"), {
+      table: "OAuthPending",
+      principalId: pending.principalId,
+      connectorId: pending.connectorId,
+    });
+    await this.db.insert(oauthPending).values({
+      stateHash: pending.stateHash,
+      principalId: pending.principalId,
+      connectorId: pending.connectorId,
+      verifierCiphertext: sealed.ciphertext,
+      nonce: sealed.nonce,
+      keyVersion: sealed.keyVersion,
+      issuer: pending.issuer,
+      issRequired: pending.issRequired,
+      tokenEndpoint: pending.tokenEndpoint,
+      resource: pending.resource,
+      revocationEndpoint: pending.revocationEndpoint,
+      expiresAt: pending.expiresAt,
+    });
+  }
+
+  async claimPending(
+    stateHash: Buffer,
+    now: Date,
+  ): Promise<ClaimedPending | undefined> {
+    // One statement: of two finishes racing on a state, only one gets a row back.
+    const [row] = await this.db
+      .update(oauthPending)
+      .set({ usedAt: utcNow })
+      .where(
+        and(
+          eq(oauthPending.stateHash, stateHash),
+          isNull(oauthPending.usedAt),
+          gt(oauthPending.expiresAt, now),
+        ),
+      )
+      .returning();
+    if (!row) return undefined;
+    const verifier = this.keys
+      .decrypt(
+        {
+          ciphertext: row.verifierCiphertext,
+          nonce: row.nonce,
+          keyVersion: row.keyVersion,
+        },
+        {
+          table: "OAuthPending",
+          principalId: row.principalId,
+          connectorId: row.connectorId,
+        },
+      )
+      .toString("utf8");
+    return {
+      principalId: row.principalId,
+      connectorId: row.connectorId,
+      verifier,
+      issuer: row.issuer,
+      issRequired: row.issRequired,
+      tokenEndpoint: row.tokenEndpoint,
+      resource: row.resource,
+      revocationEndpoint: row.revocationEndpoint,
+    };
+  }
+
+  async saveConnection(connection: NewConnection) {
+    return this.db.transaction(async (trx) => {
+      // The refresh's lock, so a refresh in flight can't overwrite this connection or mark it needs_reconnect.
+      await lockConnection(trx, connection.principalId, connection.connectorId);
+      const [existing] = await trx
+        .select()
+        .from(oauthConnections)
+        .where(
+          and(
+            eq(oauthConnections.ownerId, connection.principalId),
+            eq(oauthConnections.connectorId, connection.connectorId),
+          ),
+        )
+        .for("update");
+      const replaced = existing && {
+        issuer: existing.issuer,
+        revocationEndpoint: existing.revocationEndpoint,
+        ...this.openTokens(existing),
+      };
+      const sealed = this.sealTokens(
+        connection.principalId,
+        connection.connectorId,
+        connection.tokens,
+      );
+      const values = {
+        ...sealed,
+        issuer: connection.issuer,
+        tokenEndpoint: connection.tokenEndpoint,
+        resource: connection.resource,
+        clientId: connection.clientId,
+        revocationEndpoint: connection.revocationEndpoint,
+        accessTokenExpiresAt: connection.tokens.expiresAt,
+        status: "active" satisfies ConnectionStatus,
+      };
+      await trx
+        .insert(oauthConnections)
+        .values({
+          ownerId: connection.principalId,
+          connectorId: connection.connectorId,
+          ...values,
+        })
+        .onConflictDoUpdate({
+          target: [oauthConnections.ownerId, oauthConnections.connectorId],
+          set: { ...values, updatedAt: utcNow },
+        });
+      return replaced;
+    });
+  }
+
+  async getConnection(
+    principalId: string,
+    connectorId: string,
+  ): Promise<ConnectionRecord | undefined> {
+    const [row] = await this.db
+      .select()
+      .from(oauthConnections)
+      .where(
+        and(
+          eq(oauthConnections.ownerId, principalId),
+          eq(oauthConnections.connectorId, connectorId),
+        ),
+      );
+    return row && this.toRecord(row);
+  }
+
+  async listConnections(principalId: string) {
+    const rows = await this.db
+      .select({
+        connectorId: oauthConnections.connectorId,
+        status: oauthConnections.status,
+        resource: oauthConnections.resource,
+        updatedAt: oauthConnections.updatedAt,
+      })
+      .from(oauthConnections)
+      .where(eq(oauthConnections.ownerId, principalId));
+    return rows.map((row) => ({
+      ...row,
+      status: row.status as ConnectionStatus,
+    }));
+  }
+
+  async withConnectionLock<T>(
+    principalId: string,
+    connectorId: string,
+    fn: (tx: ConnectionTx) => Promise<T>,
+  ): Promise<T> {
+    return this.db.transaction(async (trx) => {
+      await lockConnection(trx, principalId, connectorId);
+      const mine = and(
+        eq(oauthConnections.ownerId, principalId),
+        eq(oauthConnections.connectorId, connectorId),
+      );
+      const read = async () => {
+        const [row] = await trx.select().from(oauthConnections).where(mine);
+        return row;
+      };
+      return fn({
+        get: async () => {
+          const row = await read();
+          return row && this.toRecord(row);
+        },
+        saveTokens: async (tokens: TokenSet) => {
+          const row = await read();
+          if (!row) return;
+          const previous = this.openTokens(row);
+          const sealed = this.sealTokens(row.ownerId, row.connectorId, {
+            ...tokens,
+            // A server that doesn't rotate refresh tokens leaves the old one valid.
+            refreshToken: tokens.refreshToken ?? previous.refreshToken,
+            scope: tokens.scope ?? previous.scope,
+          });
+          await trx
+            .update(oauthConnections)
+            .set({ ...sealed, accessTokenExpiresAt: tokens.expiresAt })
+            .where(mine);
+        },
+        markNeedsReconnect: async () => {
+          await trx
+            .update(oauthConnections)
+            .set({
+              status: "needs_reconnect" satisfies ConnectionStatus,
+              updatedAt: utcNow,
+            })
+            .where(mine);
+        },
+        delete: async () => {
+          await trx.delete(oauthConnections).where(mine);
+        },
+      });
+    });
+  }
+
+  /** Encrypts the token JSON of a connection row, bound to its owner and connector. */
+  private sealTokens(
+    principalId: string,
+    connectorId: string,
+    tokens: Pick<TokenSet, "accessToken" | "refreshToken" | "scope">,
+  ) {
+    const sealed = this.keys.encrypt(
+      Buffer.from(
+        JSON.stringify({
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          scope: tokens.scope,
+        }),
+      ),
+      { table: "OAuthConnections", principalId, connectorId },
+    );
+    return {
+      ciphertext: sealed.ciphertext,
+      nonce: sealed.nonce,
+      keyVersion: sealed.keyVersion,
+    };
+  }
+
+  private openTokens(row: typeof oauthConnections.$inferSelect): {
+    accessToken: string;
+    refreshToken: string | undefined;
+    scope: string | undefined;
+  } {
+    return JSON.parse(
+      this.keys
+        .decrypt(row, {
+          table: "OAuthConnections",
+          principalId: row.ownerId,
+          connectorId: row.connectorId,
+        })
+        .toString("utf8"),
+    ) as {
+      accessToken: string;
+      refreshToken: string | undefined;
+      scope: string | undefined;
+    };
+  }
+
+  private toRecord(
+    row: typeof oauthConnections.$inferSelect,
+  ): ConnectionRecord {
+    return {
+      id: row.id,
+      ownerId: row.ownerId,
+      connectorId: row.connectorId,
+      status: row.status as ConnectionStatus,
+      ...this.openTokens(row),
+      issuer: row.issuer,
+      tokenEndpoint: row.tokenEndpoint,
+      resource: row.resource,
+      clientId: row.clientId,
+      revocationEndpoint: row.revocationEndpoint,
+      accessTokenExpiresAt: row.accessTokenExpiresAt,
+      updatedAt: row.updatedAt,
+    };
   }
 
   async withPrincipalLock<T>(

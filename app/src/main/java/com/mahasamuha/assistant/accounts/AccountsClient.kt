@@ -87,6 +87,27 @@ class AccountsClient(
         call("DELETE", "/credentials/${segment(connector)}")
     }
 
+    /** Starts an OAuth connection and returns the https page to sign in on; the authorization server redirects to the app, which then calls [finishConnect]. */
+    suspend fun startConnect(connector: String): String {
+        val reply = call("POST", "/connect/${segment(connector)}/start")
+        return requireHttpsUrl(reply.optString("authorizationUrl"))
+    }
+
+    /**
+     * Hands the redirect's authorization response to the server, which checks it belongs to this person and
+     * [connector] and exchanges the code. Throws [AccountsException] with the server's reason on failure.
+     */
+    suspend fun finishConnect(
+        connector: String,
+        redirect: ConnectRedirect,
+    ) {
+        val body = JSONObject().put("state", redirect.state)
+        redirect.code?.let { body.put("code", it) }
+        redirect.error?.let { body.put("error", it) }
+        redirect.iss?.let { body.put("iss", it) }
+        call("POST", "/connect/${segment(connector)}/finish", body)
+    }
+
     suspend fun grants(): GrantsOverview = parseGrantsOverview(call("GET", "/grants"))
 
     suspend fun createGrant(
@@ -140,6 +161,14 @@ class AccountsClient(
 }
 
 private const val EVERYONE = "everyone"
+
+/** Anything but an https URL (or none at all) is a broken or hostile answer; it is never opened. */
+internal fun requireHttpsUrl(url: String): String {
+    if (!url.startsWith("https://", ignoreCase = true) || url.length <= "https://".length) {
+        throw AccountsException(0, "bad_response", "The server sent an unusable sign-in address")
+    }
+    return url
+}
 
 private fun JSONObject.stringOrNull(key: String): String? = if (isNull(key)) null else getString(key)
 

@@ -18,6 +18,7 @@ import {
 import { callerMayUse, identifyCaller } from "./auth.js";
 import { BifrostError } from "./bifrost.js";
 import type { Config } from "./config.js";
+import type { ConnectService } from "./connect.js";
 import type { CredentialService } from "./credentials.js";
 import type { GrantService } from "./grants.js";
 import type { Principal, PrincipalStore } from "./principals.js";
@@ -46,6 +47,7 @@ export interface Deps {
     "listConnectors" | "put" | "remove" | "resolve"
   >;
   grants: Pick<GrantService, "list" | "create" | "revoke">;
+  connect: Pick<ConnectService, "start" | "finish">;
   signingKeys: Pick<SigningKeyService, "sign" | "publicKeys">;
 }
 
@@ -179,6 +181,28 @@ export const ROUTES: readonly Route[] = [
     },
   },
   {
+    key: "POST /connect/{connector}/start",
+    auth: "user",
+    handle: (context, deps) =>
+      deps.connect.start(
+        context.principal.id,
+        context.params.connector as string,
+      ),
+  },
+  {
+    key: "POST /connect/{connector}/finish",
+    auth: "user",
+    body: true,
+    handle: async (context, deps) => {
+      await deps.connect.finish(
+        context.principal.id,
+        context.params.connector as string,
+        context.body,
+      );
+      return { status: "ok" };
+    },
+  },
+  {
     key: "GET /internal/signing-keys",
     auth: "service",
     handle: async (_context, deps) => ({
@@ -203,7 +227,7 @@ export const ROUTES: readonly Route[] = [
   {
     key: "POST /internal/connections/{connector}/needs-reconnect",
     auth: "internal",
-    // Connections are OAuth state, which arrives with the connect flow; an API key can't need reconnecting.
+    // Waits for WP-7: until then there is no connection state to mark, and an API key can't need reconnecting.
     handle: () =>
       Promise.reject(new HttpError(404, "No connection", {}, "no_credential")),
   },

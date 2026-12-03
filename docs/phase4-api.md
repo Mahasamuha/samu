@@ -32,10 +32,12 @@ All require `Authorization: Bearer <access token>` except where marked public. E
 | `POST /grants` | bearer | WP-4 | accounts | standard + write |
 | `DELETE /grants/{grantId}` | bearer | WP-4 | accounts | standard + write |
 | `POST /connect/{connector}/start` | bearer | WP-6 | accounts | standard + write |
-| `GET /connect/callback` | **public** | WP-6 | accounts (internal) | callback bucket |
+| `POST /connect/{connector}/finish` | bearer | WP-6 | accounts | standard + write |
 | `GET /oauth/client-metadata.json` | **public** | WP-6 | none (gateway builds it) | none |
 
-Rate limits: *standard* is today's per-subject limiter (`RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_BURST`). *Write* is a second per-subject limiter (`RATE_LIMIT_WRITE_PER_MINUTE`, default 5; `RATE_LIMIT_WRITE_BURST`, default 3), taken in addition. The *callback bucket* is one global bucket on the write limiter's settings, since a callback carries no token.
+Rate limits: *standard* is today's per-subject limiter (`RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_BURST`). *Write* is a second per-subject limiter (`RATE_LIMIT_WRITE_PER_MINUTE`, default 5; `RATE_LIMIT_WRITE_BURST`, default 3), taken in addition.
+
+The public `GET /connect/callback` of the first WP-6 build was replaced on 2026-12-02 by `POST /connect/{connector}/finish`: the authorization server redirects straight to the app (RFC 8252), which hands the result to the gateway with the user's token. The gateway's redirect to the app had been dropped by Chrome, because the authorization server's consent page limits its form's redirect chain (CSP `form-action`) to the registered redirect URI's origin (`docs/phase4-notes.md`).
 
 ### Forwarding
 
@@ -78,7 +80,7 @@ The gateway looks up the principal's virtual key with `GET /internal/virtual-key
 - `fields`: `api_key` connectors only; omitted otherwise. A non-secret field is still write-only: it is never echoed back.
 - `status`, by resolution order (`docs/phase4-plan.md` §3):
   - `own`: the principal has their own credential. For OAuth, the connection is active.
-  - `needs_reconnect`: own OAuth connection whose refresh failed or whose upstream returned 401.
+  - `needs_reconnect`: own OAuth connection whose refresh the authorization server refused with `invalid_grant`, or (WP-7) whose upstream returned 401. Any other answer (another OAuth error such as `invalid_client`, a 429, a 5xx, a timeout) doesn't change the status: those say nothing about the person's grant, and `invalid_client` can come from the authorization server failing to fetch the client metadata document.
   - `shared`: no own credential; an explicit or wildcard grant resolves. `sharedBy` is set.
   - `available`: nothing resolves; the principal can add their own.
   - `unavailable`: the connector isn't configured in this deployment (e.g. an `oauth_mcp` connector with no upstream URL in env). Shown greyed out.
@@ -149,17 +151,25 @@ No body. Response 200:
 { "authorizationUrl": "https://<authorization-server>/authorize?…" }
 ```
 
-- Not `oauth_mcp`: 409 `wrong_auth_kind`. `unavailable` connector: 409 `connector_unavailable`. Discovery failed (protected-resource or authorization-server metadata unreachable or invalid): 502 `upstream_discovery_failed`.
-- The URL carries `response_type=code`, `client_id` (§2, client metadata URL), `redirect_uri` (`<PUBLIC_BASE_URL>/connect/callback`), the catalog's scopes, `state`, `code_challenge` (S256) and `resource` (the upstream MCP URL, RFC 8707).
+- Unknown connector id: 404 `unknown_connector`. Not `oauth_mcp`: 409 `wrong_auth_kind`. `unavailable` connector: 409 `connector_unavailable`. Discovery failed (protected-resource or authorization-server metadata unreachable or invalid): 502 `upstream_discovery_failed`.
+- The URL carries `response_type=code`, `client_id` (§2, client metadata URL), `redirect_uri` (`com.mahasamuha.assistant.connect:/callback`, the app), the catalog's scopes, `state`, `code_challenge` (S256) and `resource` (the upstream MCP URL, RFC 8707).
 - `state`: 32 random bytes, base64url. Accounts stores only its SHA-256 (§8, `OAuthPending`), bound to principal and connector, single-use, expiring after 10 minutes. Being a server-side lookup, it needs no signature.
-- An existing connection for the connector stays in place until the callback succeeds, then is replaced.
+- An existing connection for the connector stays in place until `finish` succeeds, then is replaced.
 
-### `GET /connect/callback` (public)
+### `POST /connect/{connector}/finish`
 
-The upstream authorization server redirects the browser here with `code` and `state`, or `error` and `state`.
+The upstream authorization server redirects the browser to the app, `com.mahasamuha.assistant.connect:/callback?code=…&state=…&iss=…` (or `error` instead of `code`). The app posts those query values, unchanged, with the user's token:
 
-1. The gateway takes the callback bucket, then calls `POST /internal/connect/callback` (§3.1) with the query parameters as JSON. No user token exists here; the principal comes from the pending state.
-2. Whatever the outcome, the gateway answers `302` with `location: <APP_CONNECT_REDIRECT>?status=ok` or `?status=error`. The location comes from the gateway's own config; nothing from the request or from accounts goes into it. Default `APP_CONNECT_REDIRECT`: `com.mahasamuha.assistant.connect:/done`.
+```json
+{ "state": "…", "code": "…", "iss": "https://<authorization-server>" }
+```
+
+`state` is required; `code`, `error` and `iss` are optional. Each present value must be a non-empty string of at most 2048 characters (`state` 256); anything else is 400 `invalid_body`. The gateway forwards it to accounts like any control route.
+
+- Success: 200 `{ "status": "ok" }`. The connection is stored, replacing an existing one for the connector.
+- Failure: the error envelope with one of `invalid_state` (400: unknown, used or expired, or started by another principal or for another connector; the state is marked used either way), `authorization_denied` (400: upstream `error`), `issuer_mismatch` (400), `token_exchange_failed` (502).
+- The state must belong to the caller: a code caught by another app on the phone, or posted with someone else's token, can't be redeemed, and the PKCE verifier never leaves accounts.
+- The app never logs `code` or `state`.
 
 ### `GET /oauth/client-metadata.json` (public)
 
@@ -169,7 +179,7 @@ The Client ID Metadata Document (CIMD) for Samu as an OAuth client to upstream M
 {
   "client_id": "<PUBLIC_BASE_URL>/oauth/client-metadata.json",
   "client_name": "Samu",
-  "redirect_uris": ["<PUBLIC_BASE_URL>/connect/callback"],
+  "redirect_uris": ["com.mahasamuha.assistant.connect:/callback"],
   "grant_types": ["authorization_code", "refresh_token"],
   "response_types": ["code"],
   "token_endpoint_auth_method": "none"
@@ -182,7 +192,7 @@ Served with `cache-control: public, max-age=3600`.
 
 Accounts listens only on private networks (`control`, `resolve`, `llm`, `db`; topology in `docs/phase4-implementation.md`). Every request carries `x-samu-service-token`, compared in constant time against `ACCOUNTS_GATEWAY_TOKEN` or `ACCOUNTS_MCP_TOKEN`. Each token is allowed only its own routes below; anything else is 404, the same as an unknown route.
 
-Every gateway-caller route except the callback also requires the user's bearer token, verified with the same checks as the gateway (signature against the issuer's JWKS, `iss`, `aud` exact, `exp`). The verified `sub` is the principal; accounts upserts the principal row on every such request (§8). Failure: 401 `unauthorized`.
+Every gateway-caller route also requires the user's bearer token, verified with the same checks as the gateway (signature against the issuer's JWKS, `iss`, `aud` exact, `exp`). The verified `sub` is the principal; accounts upserts the principal row on every such request (§8). Failure: 401 `unauthorized`.
 
 Display names come from OIDC userinfo, not from the access token. When a principal's `ProfileCheckedAt` is null or older than 24 h, accounts calls the identity provider's `userinfo_endpoint` (from the issuer's discovery document, cached) with the user's bearer token, in the background: the request that triggered it never waits. It keeps only `name` (other profile claims are discarded, never stored or logged), sets `ProfileCheckedAt` whether or not it succeeds, and logs a failure at warning level without the token. A name set with the CLI is overwritten only by a non-empty userinfo `name`.
 
@@ -194,14 +204,13 @@ Display names come from OIDC userinfo, not from the access token. When a princip
 
 | Method and path | Purpose |
 |---|---|
-| The control routes in §2 (`/connectors`, `/credentials/{connector}`, `/grants…`, `/connect/{connector}/start`) | Same paths, bodies and responses as §2 |
+| The control routes in §2 (`/connectors`, `/credentials/{connector}`, `/grants…`, `/connect/{connector}/start`, `/connect/{connector}/finish`) | Same paths, bodies and responses as §2 |
 | `GET /internal/virtual-key` | `{ "virtualKey": "sk-bf-…" }`, or 403 `no_model_access` |
 | `POST /internal/token-exchange` | User token required. Returns `{ "token", "expiresAt" }`: an internal token for the verified `sub` (§3.3) |
-| `POST /internal/connect/callback` | No user token. Body `{ "state", "code"? , "error"? }`. Response `{ "status": "ok" }` or `{ "status": "error", "reason": "…" }` |
 
 `GET /internal/virtual-key` resolves the `anthropic` connector for the principal (§4) and makes sure their VK exists, is active and is pinned to the resolved provider key, creating or re-pinning it if not. It is the only route that returns a VK value, and only the gateway can call it.
 
-Callback reasons (logged by accounts, not shown to the user): `invalid_state` (unknown, used or expired; the state is marked used either way), `authorization_denied` (upstream `error`), `token_exchange_failed`.
+Finish reasons (logged by accounts with the principal and connector, never the values): `invalid_state`, `authorization_denied`, `token_exchange_failed`, `issuer_mismatch` (the authorization response's `iss` (RFC 9207) differs from the issuer recorded at start, or is missing when the server's metadata sets `authorization_response_iss_parameter_supported`).
 
 ### 3.2 MCP token
 
@@ -239,20 +248,20 @@ Response 200. Connectors that don't resolve, or whose OAuth refresh failed, are 
       "capability": {
         "id": "files",
         "title": "Files",
-        "description": "Read and write the user's files and notes.",
+        "description": "Read the user's files and notes.",
         "load": "lazy"
       },
       "tools": {
-        "read_file": { "readOnlyHint": true },
-        "write_file": { "readOnlyHint": false, "confirmation": "Write to {path}?" }
+        "list_directory": { "readOnlyHint": true },
+        "read_file": { "readOnlyHint": true }
       }
     }
   }
 }
 ```
 
-- OAuth: an access token within 60 s of expiry is refreshed before returning, under the per-connection lock (§8). A failed refresh marks the connection `needs_reconnect` and leaves it out.
-- `tools`: the catalog's allowlist. Upstream tools not in it are never exposed. `readOnlyHint` and `confirmation` come from the catalog and replace whatever the upstream says. `confirmation` is the read-back template (plan §4b): `{argument}` placeholders, filled on the phone from the actual arguments.
+- OAuth: an access token within 60 s of expiry is refreshed before returning, under the per-connection lock (§8). A refresh refused with `invalid_grant` marks the connection `needs_reconnect` and leaves it out. Any other failure (another OAuth error, a 429, a 5xx, a timeout) only leaves it out of this response; the next request tries again.
+- `tools`: the catalog's allowlist. Upstream tools not in it are never exposed. `readOnlyHint` and `confirmation` come from the catalog and replace whatever the upstream says. `confirmation` is the read-back template (plan §4b): `{argument}` placeholders, filled on the phone from the actual arguments. No catalog entry sets one yet: Constellation is read-only (`docs/phase4-plan.md` §2), and the `_meta` key that carries a template to the phone is defined with the first remote action tool.
 - `capability`: the connector's entry in the per-principal `capability://index`, in the manifest's shape (`capabilities/capabilities.json`). The MCP service fills in `tools` from the namespaced names.
 - Accounts logs `{ event: "resolve", principalId, connector, credentialId }` per resolved connector, never a secret.
 
@@ -345,6 +354,10 @@ Initial entries:
 | `invalid_grantee` | 400 | `POST /grants` | |
 | `grant_exists` | 409 | `POST /grants` | |
 | `connector_unavailable` | 409 | connect start | |
+| `invalid_state` | 400 | connect finish | Unknown, used, expired, or not the caller's |
+| `authorization_denied` | 400 | connect finish | The person declined, or the upstream answered `error` |
+| `issuer_mismatch` | 400 | connect finish | RFC 9207 `iss` check failed |
+| `token_exchange_failed` | 502 | connect finish | The upstream token endpoint refused or failed |
 | `upstream_discovery_failed` | 502 | connect start | |
 | `accounts_unavailable` | 503 | gateway, routes that call accounts | |
 | `identity_provider_unavailable` | 503 | all bearer routes | Today's 503 when the JWKS can't be fetched, now with a reason |
@@ -406,13 +419,13 @@ Unique `("CredentialId", "GranteeId") NULLS NOT DISTINCT`. Several grants resolv
 | `OwnerId` | `uuid` FK → `Principals`, `ON DELETE CASCADE` | |
 | `ConnectorId` | `text` not null | Unique with `OwnerId` |
 | `Ciphertext`, `Nonce`, `KeyVersion` | | Encrypted JSON: access token, refresh token, granted scope |
-| `TokenEndpoint`, `Resource`, `ClientId` | `text` not null | Not secret; needed for refresh |
+| `Issuer`, `TokenEndpoint`, `Resource`, `ClientId` | `text` not null | Not secret; needed for refresh (`Issuer` added 2026-12-02, WP-6) |
 | `RevocationEndpoint` | `text` null | |
 | `AccessTokenExpiresAt` | `timestamp` null | |
 | `Status` | `text` not null | `active` or `needs_reconnect` |
 | `CreatedAt`, `UpdatedAt` | `timestamp` not null | |
 
-Refresh runs inside a transaction holding `pg_advisory_xact_lock` on the connection id (as a 64-bit hash), and re-reads the row after taking the lock: another request may have refreshed it already.
+Refresh, delete and reconnect (`finish`) each run inside a transaction holding `pg_advisory_xact_lock` on a hash of the principal and connector (as a 64-bit integer; the pair rather than the row id, because a first connection has no row to lock yet). Refresh re-reads the row after taking the lock: another request may have refreshed it already, or the connection may have been replaced or deleted. A refresh updates the tokens but not `UpdatedAt`, which means when the connection was set.
 
 **`OAuthPending`**
 | Column | Type | Notes |
@@ -421,7 +434,8 @@ Refresh runs inside a transaction holding `pg_advisory_xact_lock` on the connect
 | `PrincipalId` | `uuid` FK → `Principals`, `ON DELETE CASCADE` | |
 | `ConnectorId` | `text` not null | |
 | `VerifierCiphertext`, `Nonce`, `KeyVersion` | | PKCE verifier |
-| `TokenEndpoint`, `Resource`, `RevocationEndpoint` | `text` | From discovery at start |
+| `Issuer`, `TokenEndpoint`, `Resource`, `RevocationEndpoint` | `text` | From discovery at start; `Issuer` is the authorization server's `issuer`, checked against the authorization response's `iss` and needed again for refresh |
+| `IssRequired` | `boolean` not null | The server's `authorization_response_iss_parameter_supported` at start (RFC 9207); when true, an authorization response without `iss` fails with `issuer_mismatch` |
 | `ExpiresAt` | `timestamp` not null | +10 minutes |
 | `UsedAt` | `timestamp` null | Set on first use, success or not |
 
@@ -452,7 +466,7 @@ AES-256-GCM with a random 96-bit nonce. The associated data is `<table>|<row own
 
 Placeholders go in `deploy/*.env.example`; real values stay in `deploy/local/`.
 
-**Gateway** (added): `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`, `PUBLIC_BASE_URL` and `APP_CONNECT_REDIRECT` (default above; both WP-6, not read yet), `RATE_LIMIT_WRITE_PER_MINUTE`, `RATE_LIMIT_WRITE_BURST`, `LOG_BODY_SUBJECTS` (subjects whose bodies may be logged, comma-separated; unset logs none, debug mode included). Removed in WP-2: `UPSTREAM_VIRTUAL_KEY`.
+**Gateway** (added): `ACCOUNTS_URL`, `ACCOUNTS_GATEWAY_TOKEN`, `PUBLIC_BASE_URL` (WP-6; the client metadata URL is built from it), `RATE_LIMIT_WRITE_PER_MINUTE`, `RATE_LIMIT_WRITE_BURST`, `LOG_BODY_SUBJECTS` (subjects whose bodies may be logged, comma-separated; unset logs none, debug mode included). Removed in WP-2: `UPSTREAM_VIRTUAL_KEY`.
 
 **Accounts**: `PORT`, `DATABASE_HOST`, `DATABASE_PORT` (default 5432), `DATABASE_USER`, `DATABASE_NAME`, `DATABASE_PASSWORD_FILE` (a compose secret shared with Postgres, read per connection), `ACCOUNTS_MASTER_KEY`, `ACCOUNTS_MASTER_KEY_VERSION`, `ACCOUNTS_MASTER_KEY_PREVIOUS` (rotation only), `ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN`, `ISSUER_URL`, `JWKS_URL` (optional), `AUDIENCE`, `PUBLIC_BASE_URL`, `BIFROST_ADMIN_URL`, `BIFROST_ADMIN_USER`, `BIFROST_ADMIN_PASSWORD` (from `local/bifrost-admin.env`, an env file shared with Bifrost, whose `auth_config` reads it as `env.BIFROST_ADMIN_PASSWORD`; Bifrost can't read a secret file), `DEFAULT_BUDGET_USD`, `DEFAULT_BUDGET_RESET`, `ALLOWED_MODELS`, `DATABASE_POOL_MAX` (optional, default 10), `CONSTELLATION_MCP_URL` (optional), plus the `SEED_*` values while seeding.
 

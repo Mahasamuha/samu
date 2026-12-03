@@ -24,6 +24,8 @@ export interface Config {
   accountsGatewayToken: string;
   /** Base URL of the MCP server (remote tools); `/mcp` is appended. If unset, the route is 404. */
   mcpUrl: string | undefined;
+  /** The gateway's public base URL (https): the OAuth client metadata URL is built from it. */
+  publicBaseUrl: string;
   rateLimit: {
     perMinute: number;
     burst: number;
@@ -51,6 +53,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     accountsUrl: trimTrailingSlash(url(env, "ACCOUNTS_URL")),
     accountsGatewayToken: required(env, "ACCOUNTS_GATEWAY_TOKEN"),
     mcpUrl: env.MCP_URL ? trimTrailingSlash(url(env, "MCP_URL")) : undefined,
+    publicBaseUrl: trimTrailingSlash(httpsUrl(env, "PUBLIC_BASE_URL")),
     rateLimit: {
       perMinute: integer(env, "RATE_LIMIT_PER_MINUTE", 20),
       burst: integer(env, "RATE_LIMIT_BURST", 5),

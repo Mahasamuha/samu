@@ -1,0 +1,567 @@
+{
+  "id": "24693b50-a6b4-4a97-b481-a7201baeb9a2",
+  "prevId": "1bfa9c45-54ad-4d4b-ac29-d121300c8626",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.ApiKeyCredentials": {
+      "name": "ApiKeyCredentials",
+      "schema": "",
+      "columns": {
+        "Id": {
+          "name": "Id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "OwnerId": {
+          "name": "OwnerId",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ConnectorId": {
+          "name": "ConnectorId",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "Ciphertext": {
+          "name": "Ciphertext",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "Nonce": {
+          "name": "Nonce",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "KeyVersion": {
+          "name": "KeyVersion",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "BifrostProviderKeyId": {
+          "name": "BifrostProviderKeyId",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "CreatedAt": {
+          "name": "CreatedAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "(now() AT TIME ZONE 'UTC')"
+        },
+        "UpdatedAt": {
+          "name": "UpdatedAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "(now() AT TIME ZONE 'UTC')"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "ApiKeyCredentials_OwnerId_Principals_Id_fk": {
+          "name": "ApiKeyCredentials_OwnerId_Principals_Id_fk",
+          "tableFrom": "ApiKeyCredentials",
+          "tableTo": "Principals",
+          "columnsFrom": ["OwnerId"],
+          "columnsTo": ["Id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "ApiKeyCredentials_OwnerId_ConnectorId_key": {
+          "name": "ApiKeyCredentials_OwnerId_ConnectorId_key",
+          "nullsNotDistinct": false,
+          "columns": ["OwnerId", "ConnectorId"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.Grants": {
+      "name": "Grants",
+      "schema": "",
+      "columns": {
+        "Id": {
+          "name": "Id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "CredentialId": {
+          "name": "CredentialId",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "GranteeId": {
+          "name": "GranteeId",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "CreatedAt": {
+          "name": "CreatedAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "(now() AT TIME ZONE 'UTC')"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "Grants_CredentialId_ApiKeyCredentials_Id_fk": {
+          "name": "Grants_CredentialId_ApiKeyCredentials_Id_fk",
+          "tableFrom": "Grants",
+          "tableTo": "ApiKeyCredentials",
+          "columnsFrom": ["CredentialId"],
+          "columnsTo": ["Id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "Grants_GranteeId_Principals_Id_fk": {
+          "name": "Grants_GranteeId_Principals_Id_fk",
+          "tableFrom": "Grants",
+          "tableTo": "Principals",
+          "columnsFrom": ["GranteeId"],
+          "columnsTo": ["Id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "Grants_CredentialId_GranteeId_key": {
+          "name": "Grants_CredentialId_GranteeId_key",
+          "nullsNotDistinct": true,
+          "columns": ["CredentialId", "GranteeId"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.OAuthConnections": {
+      "name": "OAuthConnections",
+      "schema": "",
+      "columns": {
+        "Id": {
+          "name": "Id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "OwnerId": {
+          "name": "OwnerId",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ConnectorId": {
+          "name": "ConnectorId",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "Ciphertext": {
+          "name": "Ciphertext",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "Nonce": {
+          "name": "Nonce",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "KeyVersion": {
+          "name": "KeyVersion",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "Issuer": {
+          "name": "Issuer",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "TokenEndpoint": {
+          "name": "TokenEndpoint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "Resource": {
+          "name": "Resource",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ClientId": {
+          "name": "ClientId",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "RevocationEndpoint": {
+          "name": "RevocationEndpoint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "AccessTokenExpiresAt": {
+          "name": "AccessTokenExpiresAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "Status": {
+          "name": "Status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "CreatedAt": {
+          "name": "CreatedAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "(now() AT TIME ZONE 'UTC')"
+        },
+        "UpdatedAt": {
+          "name": "UpdatedAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "(now() AT TIME ZONE 'UTC')"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "OAuthConnections_OwnerId_Principals_Id_fk": {
+          "name": "OAuthConnections_OwnerId_Principals_Id_fk",
+          "tableFrom": "OAuthConnections",
+          "tableTo": "Principals",
+          "columnsFrom": ["OwnerId"],
+          "columnsTo": ["Id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "OAuthConnections_OwnerId_ConnectorId_key": {
+          "name": "OAuthConnections_OwnerId_ConnectorId_key",
+          "nullsNotDistinct": false,
+          "columns": ["OwnerId", "ConnectorId"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.OAuthPending": {
+      "name": "OAuthPending",
+      "schema": "",
+      "columns": {
+        "StateHash": {
+          "name": "StateHash",
+          "type": "bytea",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "PrincipalId": {
+          "name": "PrincipalId",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ConnectorId": {
+          "name": "ConnectorId",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "VerifierCiphertext": {
+          "name": "VerifierCiphertext",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "Nonce": {
+          "name": "Nonce",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "KeyVersion": {
+          "name": "KeyVersion",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "Issuer": {
+          "name": "Issuer",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "IssRequired": {
+          "name": "IssRequired",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "TokenEndpoint": {
+          "name": "TokenEndpoint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "Resource": {
+          "name": "Resource",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "RevocationEndpoint": {
+          "name": "RevocationEndpoint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ExpiresAt": {
+          "name": "ExpiresAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "UsedAt": {
+          "name": "UsedAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "OAuthPending_PrincipalId_Principals_Id_fk": {
+          "name": "OAuthPending_PrincipalId_Principals_Id_fk",
+          "tableFrom": "OAuthPending",
+          "tableTo": "Principals",
+          "columnsFrom": ["PrincipalId"],
+          "columnsTo": ["Id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.Principals": {
+      "name": "Principals",
+      "schema": "",
+      "columns": {
+        "Id": {
+          "name": "Id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "Subject": {
+          "name": "Subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "DisplayName": {
+          "name": "DisplayName",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ProfileCheckedAt": {
+          "name": "ProfileCheckedAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "CreatedAt": {
+          "name": "CreatedAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "(now() AT TIME ZONE 'UTC')"
+        },
+        "LastSeenAt": {
+          "name": "LastSeenAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "(now() AT TIME ZONE 'UTC')"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "Principals_Subject_unique": {
+          "name": "Principals_Subject_unique",
+          "nullsNotDistinct": false,
+          "columns": ["Subject"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.SigningKeys": {
+      "name": "SigningKeys",
+      "schema": "",
+      "columns": {
+        "Kid": {
+          "name": "Kid",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "PublicJwk": {
+          "name": "PublicJwk",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "NotBefore": {
+          "name": "NotBefore",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ExpiresAt": {
+          "name": "ExpiresAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "CreatedAt": {
+          "name": "CreatedAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "(now() AT TIME ZONE 'UTC')"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.VirtualKeys": {
+      "name": "VirtualKeys",
+      "schema": "",
+      "columns": {
+        "PrincipalId": {
+          "name": "PrincipalId",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "BifrostVirtualKeyId": {
+          "name": "BifrostVirtualKeyId",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "Ciphertext": {
+          "name": "Ciphertext",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "Nonce": {
+          "name": "Nonce",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "KeyVersion": {
+          "name": "KeyVersion",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "PinnedProviderKeyId": {
+          "name": "PinnedProviderKeyId",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "CreatedAt": {
+          "name": "CreatedAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "(now() AT TIME ZONE 'UTC')"
+        },
+        "UpdatedAt": {
+          "name": "UpdatedAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "(now() AT TIME ZONE 'UTC')"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "VirtualKeys_PrincipalId_Principals_Id_fk": {
+          "name": "VirtualKeys_PrincipalId_Principals_Id_fk",
+          "tableFrom": "VirtualKeys",
+          "tableTo": "Principals",
+          "columnsFrom": ["PrincipalId"],
+          "columnsTo": ["Id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

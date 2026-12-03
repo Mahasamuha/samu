@@ -45,7 +45,7 @@ export interface Config {
   /** If unset, discovered from the issuer's OpenID configuration. */
   jwksUrl: string | undefined;
   audience: string;
-  /** The gateway's public base URL; used to build the OAuth redirect and client metadata URLs. */
+  /** The gateway's public base URL; used to build the OAuth client metadata URL. */
   publicBaseUrl: string;
   bifrostAdminUrl: string;
   /** Bifrost's admin account; its Basic credentials are the only way to the management API (docs/phase4-notes.md V1). */

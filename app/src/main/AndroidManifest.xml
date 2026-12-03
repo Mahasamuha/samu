@@ -51,6 +51,23 @@
             </intent-filter>
         </activity>
 
+        <!-- The authorization server redirects here after connecting a service (RFC 8252). Its own scheme:
+             AppAuth's receiver owns com.mahasamuha.assistant:/ for any path. No screen; it forwards the URI to
+             MainActivity. -->
+        <activity
+            android:name=".accounts.ConnectDoneActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <!-- No path: Android ignores a path when the filter has no host, so the scheme is the whole match. -->
+                <data android:scheme="com.mahasamuha.assistant.connect" />
+            </intent-filter>
+        </activity>
+
         <!-- Entry point for the default assistant role. -->
         <service
             android:name=".voice.AssistantService"

@@ -92,15 +92,18 @@ export const CATALOG: readonly Connector[] = [
     auth: {
       kind: "oauth_mcp",
       upstreamUrlEnv: "CONSTELLATION_MCP_URL",
-      // The authorization server's scopes are chosen with the connect flow; none are requested until then.
-      scopes: [],
+      // `relay` is the narrowest scope that lets Samu use the person's files through MCP tools; the server has no
+      // read-only scope, so the tool allowlist below is what keeps Samu read-only. `offline_access` is for a
+      // refresh token. Never `admin` or `register` (docs/phase4-notes.md, V3).
+      scopes: ["relay", "offline_access"],
       capability: {
         id: "files",
         title: "Files",
-        description: "Read and write the user's files and notes.",
+        description: "Read the user's files and notes.",
         load: "lazy",
       },
-      // delete, move, copy and list_hosts are left out on purpose (docs/phase4-plan.md §5).
+      // Read-only on purpose (docs/phase4-plan.md §2, §5): the write tools, delete, move, copy and list_hosts are
+      // left out, and no entry carries a read-back confirmation template.
       tools: {
         list_shares: { readOnlyHint: true },
         list_directory: { readOnlyHint: true },
@@ -108,12 +111,6 @@ export const CATALOG: readonly Connector[] = [
         find_files: { readOnlyHint: true },
         grep_files: { readOnlyHint: true },
         file_info: { readOnlyHint: true },
-        write_file: { readOnlyHint: false, confirmation: "Write to {path}?" },
-        edit_file: { readOnlyHint: false, confirmation: "Edit {path}?" },
-        create_directory: {
-          readOnlyHint: false,
-          confirmation: "Create the folder {path}?",
-        },
       },
     },
   },

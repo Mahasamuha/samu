@@ -36,6 +36,7 @@ export async function startGateway(
         JWKS_URL: `${ISSUER}jwks`,
         AUDIENCE,
         ACCOUNTS_GATEWAY_TOKEN: "gateway-token-test",
+        PUBLIC_BASE_URL: "https://gateway.example.invalid",
         TEST_FETCH_FROM: ISSUER,
         TEST_FETCH_TO: `${idpUrl}/`,
         ...env,

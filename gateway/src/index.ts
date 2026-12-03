@@ -18,6 +18,7 @@ import {
 import { AccountsClient, relayToAccounts } from "./accountsClient.js";
 import { ResponseCapture } from "./capture.js";
 import { loadConfig } from "./config.js";
+import { sendClientMetadata } from "./connect.js";
 import { InternalTokens } from "./internalToken.js";
 import { BodyLog, DebugSwitch } from "./logging.js";
 import { forward, type Upstream } from "./proxy.js";
@@ -110,11 +111,17 @@ async function handle(
   try {
     const method = req.method ?? "";
     const route = findRoute(method, pathname);
+    if (!route) throw new HttpError(404, "Not found");
+
+    // The one public route needs no token (docs/phase4-api.md §2).
+    if (route.target === "client_metadata") {
+      sendClientMetadata(res, config.publicBaseUrl);
+      status = 200;
+      return;
+    }
+
     // A route that is configured off (no MCP_URL) answers like an unknown one, before any token check.
-    if (
-      !route ||
-      (route.target !== "accounts" && !UPSTREAMS[route.target].enabled)
-    )
+    if (route.target !== "accounts" && !UPSTREAMS[route.target].enabled)
       throw new HttpError(404, "Not found");
 
     subject = (await verifier.verify(req.headers.authorization)).subject;
@@ -125,7 +132,7 @@ async function handle(
     if (writeRetryAfter > 0) throw rateLimited(writeRetryAfter);
 
     const authorization = req.headers.authorization as string;
-    const hasBody = method === "POST" || method === "PUT";
+    const hasBody = (method === "POST" || method === "PUT") && !route.noBody;
     const body = hasBody ? await readBody(req, config.maxBodyBytes) : undefined;
     const parsed = body && parseJsonObject(body);
 

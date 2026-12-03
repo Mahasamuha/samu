@@ -36,6 +36,51 @@ describe("route table", () => {
     assert.equal(ROUTES.find((r) => r.key === "POST /grants")?.write, true);
   });
 
+  test("the connect routes: start goes to accounts with the write limiter and no body; finish is the same; client metadata is the gateway's own", () => {
+    const start = findRoute("POST", "/connect/constellation/start");
+    assert.equal(start?.target, "accounts");
+    assert.equal(start?.write, true);
+    assert.equal(start?.noBody, true);
+    const finish = findRoute("POST", "/connect/constellation/finish");
+    assert.equal(finish?.target, "accounts");
+    assert.equal(finish?.write, true);
+    assert.equal(finish?.noBody, undefined);
+    assert.equal(
+      findRoute("GET", "/oauth/client-metadata.json")?.target,
+      "client_metadata",
+    );
+    for (const [method, path] of [
+      ["GET", "/connect/constellation/start"],
+      ["POST", "/connect/Constellation/start"],
+      ["GET", "/connect/constellation/finish"],
+      ["POST", "/connect/Constellation/finish"],
+      ["POST", "/connect/callback"],
+      ["GET", "/connect/callback"],
+      ["POST", "/connect/start"],
+      ["GET", "/connect/callback/"],
+      ["POST", "/oauth/client-metadata.json"],
+      ["GET", "/oauth/client-metadata"],
+      ["GET", "/.well-known/oauth-protected-resource"],
+    ] as const)
+      assert.equal(findRoute(method, path), undefined, `${method} ${path}`);
+  });
+
+  test("the allowlist is exactly the documented routes", () => {
+    assert.deepEqual([...ROUTES.map((r) => r.key)].sort(), [
+      "DELETE /credentials/{connector}",
+      "DELETE /grants/{grantId}",
+      "GET /connectors",
+      "GET /grants",
+      "GET /oauth/client-metadata.json",
+      "POST /connect/{connector}/finish",
+      "POST /connect/{connector}/start",
+      "POST /grants",
+      "POST /mcp",
+      "POST /v1/responses",
+      "PUT /credentials/{connector}",
+    ]);
+  });
+
   test("matches by method and exact path, validating parameters", () => {
     assert.equal(findRoute("POST", "/v1/responses")?.target, "llm");
     assert.equal(findRoute("POST", "/mcp")?.target, "mcp");

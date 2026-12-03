@@ -8,6 +8,7 @@ import {
   type Connector,
   type Field,
 } from "./catalog.js";
+import type { OAuthConnections, ResolvedOAuth } from "./oauthConnections.js";
 import {
   resolveCredential,
   type Candidate,
@@ -89,12 +90,14 @@ export interface ConnectorView {
   updatedAt: string | null;
 }
 
-/** One entry of the resolve response; OAuth entries arrive with the connect flow. */
+/** One API-key entry of the resolve response. */
 export interface ResolvedApiKey {
   credentialId: string;
   auth: "api_key";
   fields: Record<string, string>;
 }
+
+export type ResolvedCredential = ResolvedApiKey | ResolvedOAuth;
 
 export interface CredentialServiceDeps {
   store: CredentialStore;
@@ -103,6 +106,8 @@ export interface CredentialServiceDeps {
     "createProviderKey" | "updateProviderKey" | "deleteProviderKey"
   >;
   virtualKeys: { repin(principalIds: readonly string[]): Promise<void> };
+  /** OAuth connections: statuses, resolution with token refresh, and deletion. */
+  oauth: Pick<OAuthConnections, "statuses" | "resolve" | "remove">;
   /** Models a new Anthropic provider key may serve; the same list as the virtual keys' allowlist. */
   allowedModels: string[];
   /** Upstream MCP URLs by the env var name a catalog entry names; an unset one makes the connector unavailable. */
@@ -119,6 +124,9 @@ export class CredentialService {
   /** The catalog with the principal's status for each connector. */
   async listConnectors(principalId: string): Promise<ConnectorView[]> {
     const rows = await this.deps.store.candidates(principalId);
+    const connections = await this.deps.oauth.statuses(principalId, (id) =>
+      this.upstreamUrl(getConnector(id)),
+    );
     return CATALOG.map((connector) => {
       const base = {
         id: connector.id,
@@ -130,14 +138,21 @@ export class CredentialService {
           : {}),
       };
       if (connector.auth.kind === "oauth_mcp") {
-        // Own and needs_reconnect arrive with the connect flow.
-        const configured =
-          this.deps.upstreamUrls[connector.auth.upstreamUrlEnv] !== undefined;
+        const configured = this.upstreamUrl(connector) !== undefined;
+        const connection = configured
+          ? connections.get(connector.id)
+          : undefined;
         return {
           ...base,
-          status: configured ? "available" : "unavailable",
+          status: !configured
+            ? "unavailable"
+            : connection
+              ? connection.status === "active"
+                ? "own"
+                : "needs_reconnect"
+              : "available",
           sharedBy: null,
-          updatedAt: null,
+          updatedAt: connection?.updatedAt.toISOString() ?? null,
         } satisfies ConnectorView;
       }
       const resolved = resolveRows(
@@ -219,10 +234,13 @@ export class CredentialService {
    * ever left pointing at a missing key. If that fails the credential is already gone: the provider key id is
    * logged, the gateway's next lookup deactivates the virtual keys, and the hourly provider key sweep
    * (providerKeys.ts) deletes the leftover key.
+   * An OAuth connection is revoked upstream first (best effort) and then deleted.
    * @throws HttpError 404 `unknown_connector` or `no_credential`, 502 `bifrost_unavailable`.
    */
   async remove(principalId: string, connectorId: string): Promise<void> {
     const connector = requireConnector(connectorId);
+    if (connector.auth.kind === "oauth_mcp")
+      return this.deps.oauth.remove(principalId, connector.id);
     const removed =
       connector.auth.kind === "api_key"
         ? await this.deps.store.withPrincipalLock(principalId, async (tx) => {
@@ -255,21 +273,59 @@ export class CredentialService {
   }
 
   /**
-   * The credentials the MCP service may use for the principal: `target: "mcp"` API-key connectors only, limited
-   * to `requested` when given. Connectors that don't resolve are left out. Logs one `resolve` event per connector
-   * (credential id and source, never a value).
+   * The credentials the MCP service may use for the principal: `target: "mcp"` connectors only (API keys and
+   * OAuth connections), limited to `requested` when given. Connectors that don't resolve, and OAuth connections
+   * that can't be refreshed, are left out. Logs one `resolve` event per connector (credential id and source,
+   * never a value).
    */
   async resolve(
     principalId: string,
     requested?: readonly string[],
-  ): Promise<{ resolved: Record<string, ResolvedApiKey> }> {
-    const connectors = CATALOG.filter(
+  ): Promise<{ resolved: Record<string, ResolvedCredential> }> {
+    const wanted = CATALOG.filter(
       (c) =>
         c.target === "mcp" &&
-        c.auth.kind === "api_key" &&
         (requested === undefined || requested.includes(c.id)),
     );
-    if (connectors.length === 0) return { resolved: {} };
+    const resolved: Record<string, ResolvedCredential> = {
+      ...(await this.resolveApiKeys(
+        principalId,
+        wanted.filter((c) => c.auth.kind === "api_key"),
+      )),
+    };
+    for (const connector of wanted) {
+      if (connector.auth.kind !== "oauth_mcp") continue;
+      const upstreamUrl = this.deps.upstreamUrls[connector.auth.upstreamUrlEnv];
+      if (!upstreamUrl) continue;
+      const entry = await this.deps.oauth.resolve(
+        principalId,
+        { ...connector, auth: connector.auth },
+        upstreamUrl,
+      );
+      if (!entry) continue;
+      resolved[connector.id] = entry;
+      log("resolve", {
+        principalId,
+        connector: connector.id,
+        credentialId: entry.credentialId,
+        source: "own",
+      });
+    }
+    return { resolved };
+  }
+
+  /** The configured upstream URL of an OAuth connector; undefined for any other or an unconfigured one. */
+  private upstreamUrl(connector: Connector | undefined): string | undefined {
+    return connector?.auth.kind === "oauth_mcp"
+      ? this.deps.upstreamUrls[connector.auth.upstreamUrlEnv]
+      : undefined;
+  }
+
+  private async resolveApiKeys(
+    principalId: string,
+    connectors: Connector[],
+  ): Promise<Record<string, ResolvedApiKey>> {
+    if (connectors.length === 0) return {};
     const rows = await this.deps.store.candidates(
       principalId,
       connectors.map((c) => c.id),
@@ -303,7 +359,7 @@ export class CredentialService {
         source: resolution.source,
       });
     }
-    return { resolved };
+    return resolved;
   }
 
   private async saveAnthropic(

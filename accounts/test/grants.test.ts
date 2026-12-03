@@ -20,7 +20,15 @@ import {
   type ProvisioningTx,
   type StoredVirtualKey,
 } from "../src/virtualKeys.js";
-import { FakeBifrost, FakeCredentialStore, type StoredGrant } from "./fakes.js";
+import { OAuthConnections } from "../src/oauthConnections.js";
+import {
+  apiKeyFields,
+  FakeBifrost,
+  FakeCredentialStore,
+  FakeOAuthProvider,
+  FakeOAuthStore,
+  type StoredGrant,
+} from "./fakes.js";
 
 const ME = "00000000-0000-4000-8000-000000000001";
 const OTHER = "00000000-0000-4000-8000-000000000002";
@@ -171,6 +179,10 @@ function setup() {
   const credentials = new CredentialService({
     store: world,
     bifrost,
+    oauth: new OAuthConnections({
+      store: new FakeOAuthStore(),
+      oauth: new FakeOAuthProvider(),
+    }),
     virtualKeys,
     allowedModels: ["model-a"],
     upstreamUrls: { CONSTELLATION_MCP_URL: undefined },
@@ -506,7 +518,7 @@ describe("grants and resolution", () => {
       grantee: OTHER,
     });
     const { resolved } = await credentials.resolve(OTHER, ["brave"]);
-    assert.deepEqual(resolved.brave?.fields, { apiKey: SECRET });
+    assert.deepEqual(apiKeyFields(resolved.brave), { apiKey: SECRET });
     assert.equal(resolved.brave?.credentialId, "cred-1");
     await grants.revoke(ME, id);
     assert.deepEqual(

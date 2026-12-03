@@ -74,6 +74,7 @@ jobs:
               -e UPSTREAM_URL=http://127.0.0.1:9
               -e ACCOUNTS_URL=http://127.0.0.1:9
               -e ACCOUNTS_GATEWAY_TOKEN=smoke
+              -e PUBLIC_BASE_URL=https://gateway.invalid
           - name: mcp
             image: mahasamuha/samu-mcp
             # Repo root, so the image can include server-kit/, capabilities/ and skills/.

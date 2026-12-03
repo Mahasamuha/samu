@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   customType,
   integer,
   jsonb,
@@ -92,6 +93,7 @@ export const oauthConnections = pgTable(
     ciphertext: bytea("Ciphertext").notNull(),
     nonce: bytea("Nonce").notNull(),
     keyVersion: integer("KeyVersion").notNull(),
+    issuer: text("Issuer").notNull(),
     tokenEndpoint: text("TokenEndpoint").notNull(),
     resource: text("Resource").notNull(),
     clientId: text("ClientId").notNull(),
@@ -120,6 +122,9 @@ export const oauthPending = pgTable("OAuthPending", {
   verifierCiphertext: bytea("VerifierCiphertext").notNull(),
   nonce: bytea("Nonce").notNull(),
   keyVersion: integer("KeyVersion").notNull(),
+  issuer: text("Issuer").notNull(),
+  // The server's authorization_response_iss_parameter_supported at start: then an authorization response without `iss` is refused.
+  issRequired: boolean("IssRequired").notNull(),
   tokenEndpoint: text("TokenEndpoint").notNull(),
   resource: text("Resource").notNull(),
   revocationEndpoint: text("RevocationEndpoint"),

@@ -4,6 +4,7 @@ import { HttpError, SERVICE_TOKEN_HEADER } from "@samu/server-kit";
 import { listen, type LocalServer } from "@samu/server-kit/testing";
 import { CALLER_ROUTES } from "../src/auth.js";
 import { BifrostError } from "../src/bifrost.js";
+import { finishError } from "../src/connect.js";
 import type { Principal } from "../src/principals.js";
 import {
   createHandler,
@@ -121,6 +122,23 @@ describe("server", () => {
         resolve: (id, requested) => {
           calls.push(`resolve ${id} ${JSON.stringify(requested)}`);
           return Promise.resolve({ resolved: {} });
+        },
+      },
+      connect: {
+        start: (id, connector) => {
+          calls.push(`connect start ${id} ${connector}`);
+          return Promise.resolve({
+            authorizationUrl: "https://as.example.invalid/authorize?x=1",
+          });
+        },
+        finish: (id, connector, body) => {
+          calls.push(
+            `connect finish ${id} ${connector} ${JSON.stringify(body)}`,
+          );
+          const state = (body as { state?: string }).state;
+          return state === "exchange-fails"
+            ? Promise.reject(finishError("token_exchange_failed"))
+            : Promise.resolve();
         },
       },
       signingKeys: {
@@ -495,6 +513,76 @@ describe("server", () => {
     assert.equal(await reasonOf(res), "no_credential");
   });
 
+  test("POST /connect/{connector}/start needs the gateway token and a user token, and answers the URL", async () => {
+    calls.length = 0;
+    const res = await request("/connect/constellation/start", {
+      method: "POST",
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      authorizationUrl: "https://as.example.invalid/authorize?x=1",
+    });
+    assert.deepEqual(calls, ["connect start id-of-sub-1 constellation"]);
+    assert.equal(
+      (
+        await request("/connect/constellation/start", {
+          method: "POST",
+          auth: null,
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await request("/connect/constellation/start", {
+          method: "POST",
+          token: MCP,
+        })
+      ).status,
+      404,
+    );
+    assert.equal(
+      (await request("/connect/Constellation/start", { method: "POST" }))
+        .status,
+      404,
+    );
+  });
+
+  test("POST /connect/{connector}/finish needs the gateway token and the user's token, passes principal, connector and body, and maps failures", async () => {
+    calls.length = 0;
+    const res = await request("/connect/constellation/finish", {
+      method: "POST",
+      body: '{"state":"s","code":"c"}',
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { status: "ok" });
+    assert.deepEqual(calls, [
+      'connect finish id-of-sub-1 constellation {"state":"s","code":"c"}',
+    ]);
+
+    const failed = await request("/connect/constellation/finish", {
+      method: "POST",
+      body: '{"state":"exchange-fails","code":"c"}',
+    });
+    assert.equal(failed.status, 502);
+    assert.equal(await reasonOf(failed), "token_exchange_failed");
+
+    for (const init of [{ token: MCP }, { token: null }]) {
+      const rejected = await request("/connect/constellation/finish", {
+        method: "POST",
+        body: "{}",
+        ...init,
+      });
+      assert.equal(rejected.status, 404);
+    }
+    const anonymous = await request("/connect/constellation/finish", {
+      method: "POST",
+      auth: null,
+      body: "{}",
+    });
+    assert.equal(anonymous.status, 401);
+  });
+
   test("a Bifrost failure is a 502 bifrost_unavailable that doesn't echo the cause", async () => {
     lookup = () =>
       Promise.reject(
@@ -562,7 +650,7 @@ describe("findRoute", () => {
 
   test("every implemented route is permitted to the caller its authentication belongs to", () => {
     for (const route of ROUTES) {
-      // User-token routes are the gateway's; internal-token and service-only routes are MCP's.
+      // User-token routes are the gateway's; the internal-token and service-only routes are MCP's.
       const caller = route.auth === "user" ? "gateway" : "mcp";
       const other = caller === "gateway" ? "mcp" : "gateway";
       assert.ok(CALLER_ROUTES[caller].includes(route.key), route.key);

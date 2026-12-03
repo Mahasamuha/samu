@@ -5,6 +5,7 @@ import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
@@ -12,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,6 +29,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,8 +40,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import com.mahasamuha.assistant.accounts.ConnectDoneActivity
+import com.mahasamuha.assistant.accounts.ConnectRedirect
 import com.mahasamuha.assistant.accounts.ConnectionsController
 import com.mahasamuha.assistant.accounts.ConnectionsScreen
+import com.mahasamuha.assistant.accounts.parseConnectRedirect
 import com.mahasamuha.assistant.auth.NotSignedInException
 import com.mahasamuha.assistant.ui.AppTheme
 import com.mahasamuha.assistant.ui.AppType
@@ -72,6 +78,7 @@ class MainActivity : ComponentActivity() {
     private var voice by mutableStateOf<String?>(null)
     private var pipedAudio by mutableStateOf(false)
     private var showConnections by mutableStateOf(false)
+    private var connectRedirect by mutableStateOf<ConnectRedirect?>(null)
 
     // Plays the samples; the activity is visible, so its own speech is allowed.
     private lateinit var speaker: PlatformSpeaker
@@ -120,8 +127,26 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        takeConnectRedirect(intent)
+    }
+
+    private fun openAuthorizationPage(url: String) {
+        CustomTabsIntent.Builder().build().launchUrl(this, Uri.parse(url))
+    }
+
+    /** Takes the redirect out of the intent so a recreation doesn't replay it; the screen finishes the connect. */
+    private fun takeConnectRedirect(intent: Intent) {
+        val uri = intent.getStringExtra(ConnectDoneActivity.EXTRA_CONNECT_REDIRECT) ?: return
+        intent.removeExtra(ConnectDoneActivity.EXTRA_CONNECT_REDIRECT)
+        connectRedirect = parseConnectRedirect(uri) ?: return
+        showConnections = true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        takeConnectRedirect(intent)
         enableEdgeToEdge()
         home = app.savedPlaces.home
         work = app.savedPlaces.work
@@ -143,7 +168,22 @@ class MainActivity : ComponentActivity() {
             AssistantTheme {
                 if (showConnections) {
                     // Rebuilt on each visit, so the screen starts on the list with nothing stale.
-                    val controller = remember { ConnectionsController(app.accountsClient, lifecycleScope) }
+                    val controller =
+                        remember {
+                            ConnectionsController(
+                                app.accountsClient,
+                                lifecycleScope,
+                                ::openAuthorizationPage,
+                                app.pendingConnect,
+                            )
+                        }
+                    val redirect = connectRedirect
+                    LaunchedEffect(redirect) {
+                        if (redirect != null) {
+                            connectRedirect = null
+                            controller.finishConnect(redirect)
+                        }
+                    }
                     ConnectionsScreen(controller, onExit = { showConnections = false })
                     return@AssistantTheme
                 }
@@ -545,12 +585,16 @@ private fun SetupScreen(
             Status(
                 localNetworkAllowed,
                 if (localNetworkAllowed) {
-                    "Speakers allowed (finds Sonos and Cast speakers on home Wi-Fi)."
+                    "Local network allowed (finds Sonos and Cast speakers, and reaches the server at a home-network address)."
                 } else {
-                    "Optional: local network, to find Sonos and Cast speakers on home Wi-Fi to play music on."
+                    // Android 17 blocks connections to local addresses without this permission, so with split DNS
+                    // (the server's name resolving to a home-network address on Wi-Fi) the server is unreachable at home.
+                    "Optional: local network, to find Sonos and Cast speakers on home Wi-Fi. Also needed if your " +
+                        "server's name points to a home-network address on Wi-Fi (split DNS): without it, Samu " +
+                        "can't reach the server at home."
                 },
             )
-            if (!localNetworkAllowed) Action(Step.LocalNetwork, "allow speakers", onAllowLocalNetwork)
+            if (!localNetworkAllowed) Action(Step.LocalNetwork, "allow local network", onAllowLocalNetwork)
 
             Hairline()
             MonoLabel("places")
