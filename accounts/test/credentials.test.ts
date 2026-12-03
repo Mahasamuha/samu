@@ -3,16 +3,26 @@ import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { HttpError } from "@samu/server-kit";
 import { captureLogs } from "@samu/server-kit/testing";
 import { CredentialService } from "../src/credentials.js";
-import { FakeBifrost, FakeCredentialStore } from "./fakes.js";
+import { OAuthConnections } from "../src/oauthConnections.js";
+import {
+  apiKeyFields,
+  FakeBifrost,
+  FakeCredentialStore,
+  FakeOAuthProvider,
+  FakeOAuthStore,
+} from "./fakes.js";
+import { UPSTREAM } from "./oauthFixtures.js";
 
 const ME = "me";
 const OTHER = "other";
 const THIRD = "third";
 const SECRET = "sk-ant-test-secret-value-9876";
+/** The fake clock: an hour before the default test connection's access token expires. */
+const NOW = Date.parse("2026-12-02T12:00:00Z");
 /** A well-formed Anthropic key distinguished by its label. */
 const anthropicKey = (label: string) => `sk-ant-${label}-0123456789abcdefghij`;
 
-function setup() {
+function setup(options: { upstreamUrls?: Record<string, string> } = {}) {
   const events: string[] = [];
   const store = new FakeCredentialStore([
     { id: ME, displayName: "Me" },
@@ -21,9 +31,17 @@ function setup() {
   ]);
   const bifrost = new FakeBifrost(events);
   const failures = Object.assign(bifrost.failures, { repin: false });
+  const oauthStore = new FakeOAuthStore();
+  const provider = new FakeOAuthProvider();
+  const oauth = new OAuthConnections({
+    store: oauthStore,
+    oauth: provider,
+    now: () => NOW,
+  });
   const service = new CredentialService({
     store,
     bifrost,
+    oauth,
     virtualKeys: {
       repin: (ids) => {
         events.push(`repin ${[...ids].sort().join(",")}`);
@@ -33,10 +51,13 @@ function setup() {
       },
     },
     allowedModels: ["model-a"],
-    upstreamUrls: { CONSTELLATION_MCP_URL: undefined },
+    upstreamUrls: options.upstreamUrls ?? { CONSTELLATION_MCP_URL: undefined },
   });
   return {
     store,
+    oauth,
+    oauthStore,
+    provider,
     service,
     events,
     providerKeys: bifrost.providerKeys,
@@ -317,12 +338,7 @@ describe("CredentialService.listConnectors", () => {
   });
 
   test("Constellation is available once its URL is configured", async () => {
-    const { store } = setup();
-    const service = new CredentialService({
-      store,
-      bifrost: {} as never,
-      virtualKeys: { repin: () => Promise.resolve() },
-      allowedModels: [],
+    const { service } = setup({
       upstreamUrls: { CONSTELLATION_MCP_URL: "https://c.example.invalid/mcp" },
     });
     assert.equal((await statusOf(service, ME)).constellation, "available");
@@ -435,7 +451,7 @@ describe("CredentialService.resolve", () => {
     const { store, service } = setup();
     await service.put(OTHER, "brave", { fields: { apiKey: "owner-key" } });
     grant(store, "cred-1", null, 1);
-    assert.deepEqual((await service.resolve(ME)).resolved.brave?.fields, {
+    assert.deepEqual(apiKeyFields((await service.resolve(ME)).resolved.brave), {
       apiKey: "owner-key",
     });
     assert.match(logs.at(-1) ?? "", /"source":"wildcard"/);
@@ -443,7 +459,7 @@ describe("CredentialService.resolve", () => {
     await service.resolve(ME);
     assert.match(logs.at(-1) ?? "", /"source":"grant"/);
     await service.put(ME, "brave", { fields: { apiKey: "mine" } });
-    assert.deepEqual((await service.resolve(ME)).resolved.brave?.fields, {
+    assert.deepEqual(apiKeyFields((await service.resolve(ME)).resolved.brave), {
       apiKey: "mine",
     });
     assert.match(logs.at(-1) ?? "", /"source":"own"/);
@@ -457,5 +473,106 @@ describe("CredentialService.resolve", () => {
     assert.ok((await service.resolve(ME)).resolved.brave);
     await service.remove(OTHER, "brave");
     assert.deepEqual((await service.resolve(ME)).resolved, {});
+  });
+});
+
+describe("CredentialService with OAuth connections", () => {
+  function withConstellation() {
+    return setup({ upstreamUrls: { CONSTELLATION_MCP_URL: UPSTREAM } });
+  }
+  const constellation = async (service: CredentialService) =>
+    (await service.listConnectors(ME)).find((c) => c.id === "constellation");
+
+  test("status: own for an active connection, needs_reconnect for a dead one, with updatedAt", async () => {
+    const { service, oauthStore } = withConstellation();
+    assert.equal((await constellation(service))?.status, "available");
+    assert.equal((await constellation(service))?.updatedAt, null);
+
+    const connection = oauthStore.addConnection(ME, "constellation");
+    const own = await constellation(service);
+    assert.equal(own?.status, "own");
+    assert.equal(own?.updatedAt, "2026-12-02T10:00:00.000Z");
+    assert.equal(own?.shareable, false);
+    assert.equal(own?.sharedBy, null);
+
+    connection.status = "needs_reconnect";
+    assert.equal((await constellation(service))?.status, "needs_reconnect");
+  });
+
+  test("a connection made against another upstream URL is available again, and never resolves", async () => {
+    const { service, oauthStore } = withConstellation();
+    oauthStore.addConnection(ME, "constellation", {
+      resource: "https://old.example.invalid/mcp",
+    });
+    assert.equal((await constellation(service))?.status, "available");
+    assert.equal((await constellation(service))?.updatedAt, null);
+    assert.deepEqual(Object.keys((await service.resolve(ME)).resolved), []);
+  });
+
+  test("a connection never makes an unconfigured connector anything but unavailable", async () => {
+    const { service, oauthStore } = setup();
+    oauthStore.addConnection(ME, "constellation");
+    assert.equal(
+      (await service.listConnectors(ME)).find((c) => c.id === "constellation")
+        ?.status,
+      "unavailable",
+    );
+  });
+
+  test("resolve returns the OAuth entry next to API keys, and logs the credential id without a token", async () => {
+    const { service, oauthStore } = withConstellation();
+    await service.put(ME, "brave", { fields: { apiKey: "b" } });
+    const connection = oauthStore.addConnection(ME, "constellation");
+    const { resolved } = await service.resolve(ME);
+    assert.deepEqual(Object.keys(resolved).sort(), ["brave", "constellation"]);
+    const entry = resolved.constellation;
+    assert.equal(entry?.auth, "oauth_mcp");
+    assert.equal(entry?.credentialId, connection.id);
+    assert.ok(!logs.join("").includes("access-1"));
+    assert.ok(
+      logs.some(
+        (l) =>
+          l.includes('"connector":"constellation"') &&
+          l.includes(connection.id),
+      ),
+    );
+  });
+
+  test("a requested list narrows to the OAuth connector, and an unconfigured one never resolves", async () => {
+    const { service, oauthStore } = withConstellation();
+    oauthStore.addConnection(ME, "constellation");
+    assert.deepEqual(
+      Object.keys((await service.resolve(ME, ["constellation"])).resolved),
+      ["constellation"],
+    );
+    assert.deepEqual(
+      Object.keys((await service.resolve(ME, ["brave"])).resolved),
+      [],
+    );
+
+    const unconfigured = setup();
+    unconfigured.oauthStore.addConnection(ME, "constellation");
+    assert.deepEqual(
+      Object.keys((await unconfigured.service.resolve(ME)).resolved),
+      [],
+    );
+  });
+
+  test("a connection that needs reconnecting is left out of resolve", async () => {
+    const { service, oauthStore } = withConstellation();
+    oauthStore.addConnection(ME, "constellation", {
+      status: "needs_reconnect",
+    });
+    assert.deepEqual(Object.keys((await service.resolve(ME)).resolved), []);
+  });
+
+  test("DELETE revokes upstream and removes the connection; nothing to delete is no_credential", async () => {
+    const { service, oauthStore, provider } = withConstellation();
+    oauthStore.addConnection(ME, "constellation");
+    await service.remove(ME, "constellation");
+    assert.equal(oauthStore.connections.length, 0);
+    assert.equal(provider.revocations.length, 1);
+    const e = await failure(service.remove(ME, "constellation"));
+    assert.equal(e.reason, "no_credential");
   });
 });

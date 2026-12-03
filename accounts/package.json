@@ -26,6 +26,7 @@
     "@samu/server-kit": "link:../server-kit",
     "drizzle-orm": "0.45.4",
     "jose": "6.2.12",
+    "oauth4webapi": "3.8.9",
     "pg": "8.23.1"
   },
   "devDependencies": {

@@ -17,7 +17,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +30,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mahasamuha.assistant.ui.AppTheme
 import com.mahasamuha.assistant.ui.AppType
 import com.mahasamuha.assistant.ui.ConfirmDialog
@@ -52,7 +55,13 @@ fun ConnectionsScreen(
     modifier: Modifier = Modifier,
 ) {
     val state = controller.state
-    LaunchedEffect(Unit) { controller.refresh() }
+    // On every resume, so coming back from the browser shows what the server now says.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) controller.refresh() }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     BackHandler { if (!controller.back()) onExit() }
 
     Surface(modifier = modifier.fillMaxSize(), color = AppTheme.colors.surface) {
@@ -72,6 +81,7 @@ fun ConnectionsScreen(
                 back = if (destination == Destination.List) "← setup" else "← back",
                 onBack = { if (!controller.back()) onExit() },
             )
+            state.notice?.let { Text(it, style = AppType.body, color = AppTheme.colors.text) }
             state.error?.let { Text(it, style = AppType.body, color = AppTheme.colors.text) }
             when {
                 state.loading -> Text("Loading…", style = AppType.body, color = AppTheme.colors.textMuted)
@@ -111,6 +121,10 @@ private fun ConnectorList(
         style = AppType.body,
         color = colors.textBody,
     )
+    var confirmDisconnect by remember { mutableStateOf<Connector?>(null) }
+    val onOAuthAction = { connector: Connector, action: OAuthAction ->
+        if (action == OAuthAction.Disconnect) confirmDisconnect = connector else controller.connect(connector)
+    }
     state.connectors.forEach { connector ->
         Hairline()
         val tappable = hasDetail(connector)
@@ -127,15 +141,28 @@ private fun ConnectorList(
             Column(modifier = Modifier.weight(1f)) {
                 Text(connector.name, style = AppType.body, color = colors.text)
                 Text(statusLabel(connector), style = AppType.caption, color = colors.textMuted)
-                if (connector.auth == AuthKind.OAuthMcp && connector.status != ConnectorStatus.Unavailable) {
-                    Text("Connecting from the phone is coming later.", style = AppType.caption, color = colors.textMuted)
-                }
             }
             if (tappable) Text("›", style = AppType.body, color = colors.textMuted)
+            oauthAction(connector)?.let { action ->
+                GhostButton(action.label, { if (!state.busy) onOAuthAction(connector, action) })
+            }
         }
     }
     if (state.busy) Text("Working…", style = AppType.caption, color = colors.textMuted)
     GhostButton("refresh", controller::refresh)
+
+    confirmDisconnect?.let { connector ->
+        ConfirmDialog(
+            title = "Disconnect ${connector.name}?",
+            text = "Samu loses access to your ${connector.name} account. You can connect again later.",
+            confirmLabel = "Disconnect",
+            onConfirm = {
+                confirmDisconnect = null
+                controller.remove(connector)
+            },
+            onDismiss = { confirmDisconnect = null },
+        )
+    }
 }
 
 @Composable

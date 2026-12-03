@@ -9,6 +9,7 @@ const base = {
   UPSTREAM_URL: "http://127.0.0.1:9000",
   ACCOUNTS_URL: "http://127.0.0.1:9200",
   ACCOUNTS_GATEWAY_TOKEN: "token-placeholder",
+  PUBLIC_BASE_URL: "https://gateway.example.invalid",
 };
 
 describe("loadConfig", () => {
@@ -23,6 +24,7 @@ describe("loadConfig", () => {
       accountsUrl: "http://127.0.0.1:9200",
       accountsGatewayToken: "token-placeholder",
       mcpUrl: undefined,
+      publicBaseUrl: "https://gateway.example.invalid",
       rateLimit: {
         perMinute: 20,
         burst: 5,
@@ -81,6 +83,19 @@ describe("loadConfig", () => {
         name,
       );
     }
+  });
+
+  test("PUBLIC_BASE_URL must be https, loses a trailing slash", () => {
+    assert.throws(
+      () =>
+        loadConfig({ ...base, PUBLIC_BASE_URL: "http://gw.example.invalid" }),
+      /PUBLIC_BASE_URL must be an https URL/,
+    );
+    assert.equal(
+      loadConfig({ ...base, PUBLIC_BASE_URL: "https://gw.example.invalid/" })
+        .publicBaseUrl,
+      "https://gw.example.invalid",
+    );
   });
 
   test("empty required values count as missing", () => {

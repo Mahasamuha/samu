@@ -36,7 +36,10 @@ Non-goals for this phase:
 | Drizzle for the accounts service (2026-10-31) | Typed schema and generated SQL migrations without Prisma's engine binary. |
 | No Bifrost MCP-gateway spike (2026-10-31) | Build our own (§8). Bifrost's MCP gateway would tie connectors to Bifrost and put untrusted upstream content in the same container as its admin API; the saving didn't justify the spike. |
 | Body logs kept only for allowlisted subjects (2026-11-30) | The gateway's body log and debug toggle capture prompts and replies (contacts, texts, location). With a second person they would capture that person's too. `LOG_BODY_SUBJECTS` limits both to listed subjects; unset logs no bodies. |
-| Constellation is the first OAuth MCP connector | It sits behind Asterism, so the full OAuth path (start, callback, token storage, refresh) is exercised against a server we control before any third-party one. |
+| Constellation is the first OAuth MCP connector | It sits behind Asterism, so the full OAuth path (start, finish, token storage, refresh) is exercised against a server we control before any third-party one. |
+| Constellation is read-only for now (2026-12-02) | Its write tools edit whole files, so even a one-line change is a read-modify-write of the whole file by the model, and a read-back can't show what changed. Reads still exercise the full OAuth path. Writes wait for an assistant-shaped surface: list or append operations on the Constellation side, or a narrow tool in Samu's MCP service (plan §6, notes and shared memory). Read-back templates (plan §4b) wait for the first remote action tool. |
+| The authorization server redirects to the app (2026-12-02) | The native-app pattern (RFC 8252) users expect: Approve lands in the app. The first build redirected to a public gateway callback that sent a second redirect to the app, and Chrome dropped that hop: the consent page's CSP `form-action` covers the whole redirect chain of its form and allows only the registered redirect URI's origin. With the app's scheme as the redirect URI, the app hands `code` and `state` to an authenticated `finish` route; accounts requires the state to belong to the caller, so a code caught by another app can't be redeemed, and the PKCE verifier stays on the server. The gateway loses its only public route that did work. |
+| oauth4webapi for accounts' OAuth client (2026-12-02) | No dependencies, by the author of `jose` (already used); covers RFC 9728 discovery, PKCE, resource indicators, the RFC 9207 `iss` check, refresh and revocation. The MCP SDK's helpers would bring express, hono, cors and cross-spawn into the service holding the master key, and their discovery quietly falls back to the MCP URL's origin when protected-resource metadata is missing. |
 
 ## 3. Concepts
 
@@ -78,7 +81,7 @@ Phone ── HTTPS + bearer ──▶ Reverse proxy ──▶ Auth gateway
 
 - After verifying the JWT, forward the phone's `Authorization` header to the MCP service and accounts, which verify it again (§2). To accounts it also sends its service token.
 - `/v1/responses`: look up the principal's virtual key from accounts (in-memory cache, 60 s, dropped on an upstream 401/403) instead of the static `UPSTREAM_VIRTUAL_KEY`. No virtual key means 403 `no_model_access`, which the app speaks.
-- `GET /connect/callback` is handled in the gateway: it calls accounts (JSON in, JSON out), then sends its own 302 to a fixed app URI from its config. The gateway still forwards only `content-type` from upstream, so no `location` header from accounts could pass through anyway.
+- The connect flow ends in the app, not the gateway (2026-12-02): the authorization server redirects to the app's own scheme, and the app posts the result to `POST /connect/{connector}/finish` with its token.
 - Routes are matched by method and path pattern, path parameters validated before forwarding. Credential, grant and connect writes take a second, stricter rate limit.
 - New routes, each added to the allowlist and to `docs/plan.md` deliberately when its work package ships (payloads in `docs/phase4-api.md`):
 
@@ -89,7 +92,7 @@ Phone ── HTTPS + bearer ──▶ Reverse proxy ──▶ Auth gateway
 | `DELETE /credentials/{connector}` | bearer | Remove own key or OAuth connection |
 | `POST /grants` / `DELETE /grants/{id}` / `GET /grants` | bearer | Owner manages grants on own API-key credentials. `GET` also returns the known principals for the grantee picker |
 | `POST /connect/{connector}/start` | bearer | Returns the upstream authorization URL with a random, short-lived, single-use `state` (stored hashed) |
-| `GET /connect/callback` | **public** | Upstream redirect target. Protected by `state` + PKCE. Accounts exchanges the code and stores tokens; the gateway then redirects to the app |
+| `POST /connect/{connector}/finish` | bearer | The app posts the authorization response (`state`, `code`, `iss`) it received on its redirect URI. Accounts checks the state belongs to the caller, exchanges the code and stores tokens |
 | `GET /oauth/client-metadata.json` | public | CIMD (Client ID Metadata Document) for Samu as an OAuth client to upstream servers; built by the gateway |
 
 ### Accounts service (new)
@@ -151,30 +154,29 @@ Initial entries:
 ### Constellation (first OAuth connector)
 
 - **Client identity:** Samu registers with Asterism through CIMD (the metadata document route above). Asterism already accepts CIMD clients; no DCR.
-- **Consent:** each person connects once from the app; the browser goes through Asterism and the identity provider. Refresh is silent after that. Asterism's short-lived `admin` scope is never requested.
-- **Tools exposed:**
-  - Read-only, no confirmation: `list_shares`, `list_directory`, `read_file`, `find_files`, `grep_files`, `file_info`.
-  - Writes, always confirmed with path and action read back: `write_file`, `edit_file`, `create_directory`.
-  - Left out of the catalog: `delete`, `move`, `copy`. A misheard path on a destructive operation is a bad trade; add them only for a concrete voice use case.
-- **Scope of access:** whatever the person's own Constellation access is. A Constellation-side per-client share allowlist (feature request filed with Constellation) would let Samu be restricted to, for example, a notes share. Until then, the tool allowlist is the only restriction.
-- **Use case to test the model's handling:** "add milk to the shopping list" / "add a note that…" against a single notes file. Haiku may struggle with read-modify-write of a structured file; if so, a purpose-built `append_to_list` tool in Samu's MCP service (calling Constellation underneath) is the fallback rather than a bigger model.
+- **Consent:** each person connects once from the app; the browser goes through Asterism and the identity provider. Refresh is silent after that. Asterism's short-lived `admin` scope is never requested. Asterism has no read-only scope (V3, `docs/phase4-notes.md`): Samu requests `relay` and `offline_access`, and the token itself could write, so the tool allowlist below is what keeps Samu read-only.
+- **Tools exposed (read-only, 2026-12-02):**
+  - Read-only, no confirmation: `list_shares`, `list_directory`, `read_file`, `find_files`, `grep_files`, `file_info`. Their output is outside content (§7).
+  - Left out of the catalog: `write_file`, `edit_file`, `create_directory` (whole-file editing is the wrong surface for a voice assistant, §2), and `delete`, `move`, `copy` (a misheard path on a destructive operation is a bad trade).
+- **Scope of access:** whatever the person's own Constellation access is. A Constellation-side per-client share allowlist (feature request filed with Constellation) would let Samu be restricted to, for example, a notes share. Until then, the requested scope and the tool allowlist are the only restrictions.
+- **Use case to test:** "what's on the shopping list?" / "what did I note about…?" against a notes file. Writing ("add milk to the shopping list") is deferred until there is a list- or append-shaped surface (§2).
 - `list_hosts`: include only if share disambiguation needs it in practice.
 
 ## 6. App changes
 
 - **Connections screen** (setup/options screen, plan §5b): one row per catalog connector with status.
   - API-key connectors: paste field, write-only; shows "set" or "shared by <name>", never the value.
-  - OAuth connectors: Connect / Disconnect. Connect calls `/connect/{connector}/start` and opens the URL in a custom tab; the callback ends with a redirect to `com.mahasamuha.assistant.connect:/done`, which refreshes the screen. A custom scheme separate from AppAuth's (`com.mahasamuha.assistant:` takes any path, so a redirect on it would land in AppAuth's receiver); App Links were not chosen, since they would need another public route for `assetlinks.json`.
+  - OAuth connectors: Connect / Disconnect. Connect calls `/connect/{connector}/start` and opens the URL in a custom tab; the authorization server redirects to `com.mahasamuha.assistant.connect:/callback`, where the app posts the result to `/connect/{connector}/finish` and refreshes the screen (RFC 8252, the native-app pattern). A custom scheme separate from AppAuth's (`com.mahasamuha.assistant:` takes any path, so a redirect on it would land in AppAuth's receiver); App Links were not chosen, since they would need another public route for `assetlinks.json`.
   - Shared connectors show the act-as-owner warning on the grantee side too.
 - **Grant screen** on each of the person's own API-key credentials: add or remove grantees from the list of known principals. The warning is shown before a grant is confirmed and is part of the confirm dialog, not a footnote.
 - **Session:** unchanged. The tool list still comes from `tools/list`; a person without a credential for a connector just doesn't get its tools, and skills that need them drop out (plan §4b).
-- **Read-back templates:** Constellation's writes are the first remote action tools with confirmation templates, so the phone-side `_meta` preprocessor (plan §4b) is built with them.
+- **Read-back templates:** not in phase 4. With Constellation read-only (§2) there is no remote action tool yet; the phone-side `_meta` preprocessor (plan §4b) is built with the first one.
 - Spoken errors: "You don't have access to the assistant's language model yet" for a missing virtual key; "Your <connector> connection needs to be reconnected" when a refresh fails (and the app shows the row as disconnected).
 
 ## 7. Security notes
 
-- `GET /connect/callback` is the only new unauthenticated route that does work. `state` is 32 random bytes, stored only as a hash, bound to the principal and connector, single-use, and expires in 10 minutes; the PKCE verifier is stored encrypted with it. Being a server-side lookup, it needs no signature.
-- Redirect after callback goes only to the app's own registered link. No open redirect parameter.
+- No public route does work for the connect flow (2026-12-02): `finish` requires the user's token. `state` is 32 random bytes, stored only as a hash, bound to the principal and connector, single-use, and expires in 10 minutes; the PKCE verifier is stored encrypted with it and never leaves accounts. A code intercepted on the phone by another app registered for the same scheme is useless without the caller's token and the verifier.
+- The only redirect URI is the app's own scheme, published in the client metadata document. No open redirect parameter.
 - Credential write routes are rate-limited separately and logged (principal, connector, action), never with the value.
 - Grantee lists are visible only to the credential's owner. A grantee sees the owner's display name and nothing else about the credential.
 - Revoking a grant takes effect on the grantee's next request (resolution is per call).
@@ -191,7 +193,7 @@ Each step is usable on its own.
 1. **Principals + per-principal virtual keys.** Accounts service, database, gateway lookup of virtual key by principal. Seed the existing user's principal with today's virtual key. No behavior change for the existing user.
 2. **API-key credentials.** Encryption, write-only routes, MCP service resolving keys from accounts. Migrate today's env keys into the existing user's credentials, then remove them from env.
 3. **Grants.** Grant routes, resolution order, wildcard grants, app connections and grant screens with the warning.
-4. **OAuth connect flow + Constellation.** CIMD document, connect start/callback, token storage and serialized refresh, MCP client to Constellation through Asterism, catalog allowlist and confirmation templates.
+4. **OAuth connect flow + Constellation.** CIMD document, connect start/finish, token storage and serialized refresh, MCP client to Constellation through Asterism, catalog allowlist (read tools only, §2).
 5. **Second person.** Identity provider access for them, their own connections, a grant or two; a week of real use.
 
 Exit criterion as for other phases: used daily for a week by both people without reaching for a workaround.
@@ -204,6 +206,6 @@ Resolved: Bifrost's admin API (V1, `docs/phase4-notes.md`), display names (V2: u
 
 ## 10. Docs updated at kickoff (2026-11-30)
 
-- `docs/plan.md`: decisions table (rows from §2), §4 architecture, gateway route allowlist, §5 phase list renumbering, risks (stored secrets, public callback route).
+- `docs/plan.md`: decisions table (rows from §2), §4 architecture, gateway route allowlist, §5 phase list renumbering, risks (stored secrets, the finish route).
 - `CLAUDE.md`: "one user", the gateway's "state is limited to…" line, the route allowlist, the env var list (`UPSTREAM_VIRTUAL_KEY` goes away), repo layout (`accounts/`), current phase.
 - `deploy/`: accounts service and Postgres in compose; env templates with placeholders only.

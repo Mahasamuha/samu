@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import {
+  clientMetadataUrl,
   InternalTokenVerifier,
   log,
   OidcDiscovery,
@@ -9,11 +10,14 @@ import {
 import { BifrostClient } from "./bifrost.js";
 import { Cleanup } from "./cleanup.js";
 import { loadConfig } from "./config.js";
+import { ConnectService } from "./connect.js";
 import { CredentialService } from "./credentials.js";
 import { KeyRing } from "./crypto.js";
 import { GrantService } from "./grants.js";
 import { Accounts } from "./db/index.js";
 import { DrizzleStore } from "./db/store.js";
+import { OAuthClient } from "./oauth.js";
+import { OAuthConnections } from "./oauthConnections.js";
 import { ProviderKeySweep } from "./providerKeys.js";
 import { createHandler } from "./server.js";
 import { SigningKeyService } from "./signingKeys.js";
@@ -49,6 +53,12 @@ accounts.startMigrating(() => {
   cleanup.start();
 });
 
+const upstreamUrls = { CONSTELLATION_MCP_URL: config.constellationMcpUrl };
+const oauth = new OAuthClient({
+  clientId: clientMetadataUrl(config.publicBaseUrl),
+});
+const connections = new OAuthConnections({ store, oauth });
+
 const handler = createHandler({
   config,
   dbHealthy: () => accounts.healthy(),
@@ -68,7 +78,14 @@ const handler = createHandler({
     bifrost,
     virtualKeys,
     allowedModels: config.allowedModels,
-    upstreamUrls: { CONSTELLATION_MCP_URL: config.constellationMcpUrl },
+    oauth: connections,
+    upstreamUrls,
+  }),
+  connect: new ConnectService({
+    store,
+    oauth,
+    connections,
+    upstreamUrls,
   }),
 });
 const server = createServer((req, res) => void handler(req, res));

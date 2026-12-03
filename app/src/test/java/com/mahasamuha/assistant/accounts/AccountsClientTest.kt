@@ -120,4 +120,55 @@ class AccountsClientTest {
                 assertNull(seen)
             }
         }
+
+    @Test
+    fun startConnectPostsWithoutBodyAndReturnsTheUrl() =
+        runBlocking {
+            start(200, """{"authorizationUrl":"https://auth.example/authorize?state=s"}""")
+            val url = client().startConnect("constellation")
+            assertEquals("https://auth.example/authorize?state=s", url)
+            assertEquals("POST", seen!!.method)
+            assertEquals("/connect/constellation/start", seen!!.path)
+            assertEquals("Bearer tok", seen!!.auth)
+        }
+
+    @Test
+    fun startConnectRejectsANonHttpsUrl() =
+        runBlocking {
+            start(200, """{"authorizationUrl":"http://auth.example/authorize"}""")
+            try {
+                client().startConnect("constellation")
+                fail("expected an exception")
+            } catch (e: AccountsException) {
+                assertEquals("bad_response", e.reason)
+            }
+        }
+
+    @Test
+    fun finishConnectPostsTheResponseAsJsonToTheConnectorsFinishPath() =
+        runBlocking {
+            start(200, """{"status":"ok"}""")
+            client().finishConnect("constellation", ConnectRedirect("s1", code = "c1", iss = "https://as.example"))
+            assertEquals("POST", seen!!.method)
+            assertEquals("/connect/constellation/finish", seen!!.path)
+            assertEquals("Bearer tok", seen!!.auth)
+            val body = JSONObject(seen!!.body)
+            assertEquals("s1", body.getString("state"))
+            assertEquals("c1", body.getString("code"))
+            assertEquals("https://as.example", body.getString("iss"))
+            assertTrue(!body.has("error"))
+        }
+
+    @Test
+    fun finishConnectFailureCarriesTheServersReason() =
+        runBlocking {
+            start(400, """{"error":{"message":"x","code":400,"reason":"invalid_state"}}""")
+            try {
+                client().finishConnect("constellation", ConnectRedirect("s1", code = "c1"))
+                fail("expected an exception")
+            } catch (e: AccountsException) {
+                assertEquals(400, e.status)
+                assertEquals("invalid_state", e.reason)
+            }
+        }
 }

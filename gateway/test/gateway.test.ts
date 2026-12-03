@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
-import { SERVICE_TOKEN_HEADER } from "@samu/server-kit";
+import { clientMetadataUrl, SERVICE_TOKEN_HEADER } from "@samu/server-kit";
 import {
   jwksServer,
   listen,
@@ -216,8 +216,21 @@ describe("gateway", () => {
         ["GET", "/grants/6f1c2d3e-0b9e-4a71-8d11-123456789abc"],
         ["DELETE", "/grants/not-a-uuid"],
         ["DELETE", "/grants/6f1c2d3e-0b9e-4a71-8d11-123456789abc/extra"],
-        ["POST", "/connect/plex/start"],
+        ["GET", "/connect/plex/start"],
+        ["PUT", "/connect/plex/start"],
+        ["POST", "/connect/Plex/start"],
+        ["POST", "/connect/plex/start/extra"],
+        ["POST", "/connect//start"],
+        ["POST", "/connect/callback"],
+        ["GET", "/connect"],
         ["GET", "/connect/callback"],
+        ["GET", "/connect/callback/extra"],
+        ["GET", "/connect/plex/finish"],
+        ["POST", "/connect/Plex/finish"],
+        ["POST", "/connect/plex/finish/extra"],
+        ["POST", "/oauth/client-metadata.json"],
+        ["GET", "/oauth/client-metadata"],
+        ["GET", "/oauth/client-metadata.json/x"],
         ["GET", "/internal/virtual-key"],
         ["POST", "/internal/token-exchange"],
         ["POST", "/internal/resolve"],
@@ -1281,6 +1294,161 @@ describe("gateway", () => {
         "bodies-2099-01-01T00.jsonl",
         "notes.txt",
       ]);
+    });
+  });
+
+  describe("OAuth connect routes", () => {
+    const answerWith = (
+      gw: { accounts: FakeAccounts },
+      status: number,
+      body: string,
+    ) => {
+      gw.accounts.respond = (_req, res) =>
+        void res
+          .writeHead(status, { "content-type": "application/json" })
+          .end(body);
+    };
+    const finish = (
+      gw: RunningGateway,
+      body: unknown,
+      headers: Record<string, string> = { authorization: `Bearer ${token}` },
+    ) =>
+      fetch(`${gw.url}/connect/constellation/finish`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      });
+
+    test("POST /connect/{connector}/start is forwarded with both tokens and no body, and the URL comes back", async () => {
+      const gw = await gateway();
+      gw.accounts.respond = (_req, res) =>
+        void res
+          .writeHead(200, { "content-type": "application/json" })
+          .end('{"authorizationUrl":"https://as.example.invalid/authorize"}');
+      const res = await fetch(`${gw.url}/connect/constellation/start`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), {
+        authorizationUrl: "https://as.example.invalid/authorize",
+      });
+      const seen = gw.accounts.seen.at(-1);
+      assert.equal(seen?.method, "POST");
+      assert.equal(seen?.url, "/connect/constellation/start");
+      assert.equal(seen?.headers.authorization, `Bearer ${token}`);
+      assert.equal(seen?.headers[SERVICE_TOKEN_HEADER], "gateway-token-test");
+    });
+
+    test("start needs a token, takes the write limiter, and keeps accounts' client errors", async () => {
+      const gw = await gateway({
+        RATE_LIMIT_WRITE_BURST: "1",
+        RATE_LIMIT_WRITE_PER_MINUTE: "1",
+      });
+      const start = (headers: Record<string, string>) =>
+        fetch(`${gw.url}/connect/constellation/start`, {
+          method: "POST",
+          headers,
+        });
+      assert.equal((await start({})).status, 401);
+      assert.equal(gw.accounts.seen.length, 0);
+
+      // A 4xx from accounts keeps its status and reason.
+      answerWith(
+        gw,
+        409,
+        '{"error":{"message":"x","code":409,"reason":"connector_unavailable"}}',
+      );
+      const auth = { authorization: `Bearer ${token}` };
+      const first = await start(auth);
+      assert.equal(first.status, 409);
+      assert.equal(
+        ((await first.json()) as { error: { reason: string } }).error.reason,
+        "connector_unavailable",
+      );
+      assert.equal((await start(auth)).status, 429);
+    });
+
+    test("POST /connect/{connector}/finish forwards the JSON body with both tokens, and accounts' answer comes back", async () => {
+      const gw = await gateway();
+      const bodies: unknown[] = [];
+      gw.accounts.respond = (req, res) =>
+        void readAll(req).then((b) => {
+          bodies.push(JSON.parse(b.toString("utf8")));
+          res
+            .writeHead(200, { "content-type": "application/json" })
+            .end('{"status":"ok"}');
+        });
+      const res = await finish(gw, {
+        state: "s1",
+        code: "c1",
+        iss: "https://as.example.invalid",
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), { status: "ok" });
+      assert.deepEqual(bodies, [
+        { state: "s1", code: "c1", iss: "https://as.example.invalid" },
+      ]);
+      const seen = gw.accounts.seen.at(-1);
+      assert.equal(seen?.method, "POST");
+      assert.equal(seen?.url, "/connect/constellation/finish");
+      assert.equal(seen?.headers.authorization, `Bearer ${token}`);
+      assert.equal(seen?.headers[SERVICE_TOKEN_HEADER], "gateway-token-test");
+    });
+
+    test("finish needs a token, takes the write limiter, and keeps accounts' error reasons", async () => {
+      const gw = await gateway({
+        RATE_LIMIT_WRITE_BURST: "1",
+        RATE_LIMIT_WRITE_PER_MINUTE: "1",
+      });
+      assert.equal((await finish(gw, { state: "s" }, {})).status, 401);
+      assert.equal(gw.accounts.seen.length, 0);
+
+      answerWith(
+        gw,
+        400,
+        '{"error":{"message":"x","code":400,"reason":"invalid_state"}}',
+      );
+      const first = await finish(gw, { state: "s", code: "c" });
+      assert.equal(first.status, 400);
+      assert.equal(
+        ((await first.json()) as { error: { reason: string } }).error.reason,
+        "invalid_state",
+      );
+      assert.equal((await finish(gw, { state: "s", code: "c" })).status, 429);
+    });
+
+    test("the old public callback is gone: GET /connect/callback is a 404 and never reaches accounts", async () => {
+      const gw = await gateway();
+      const res = await fetch(`${gw.url}/connect/callback?state=s&code=c`, {
+        redirect: "manual",
+      });
+      assert.equal(res.status, 404);
+      assert.equal(gw.accounts.seen.length, 0);
+    });
+
+    test("codes and states stay out of the log", async () => {
+      const gw = await gateway();
+      answerWith(gw, 200, '{"status":"ok"}');
+      await finish(gw, { state: "state-secret-1", code: "code-secret-1" });
+      await waitFor(() => gw.output().includes('"request"'));
+      assert.ok(!gw.output().includes("state-secret-1"));
+      assert.ok(!gw.output().includes("code-secret-1"));
+    });
+
+    test("GET /oauth/client-metadata.json is public, built from the public base URL, and cacheable", async () => {
+      const gw = await gateway({
+        PUBLIC_BASE_URL: "https://samu.example.invalid/",
+      });
+      const res = await fetch(`${gw.url}/oauth/client-metadata.json`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "application/json");
+      assert.equal(res.headers.get("cache-control"), "public, max-age=3600");
+      assert.equal(
+        ((await res.json()) as { client_id: string }).client_id,
+        clientMetadataUrl("https://samu.example.invalid"),
+      );
+      assert.equal(gw.accounts.seen.length, 0);
     });
   });
 });

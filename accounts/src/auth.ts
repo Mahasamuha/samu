@@ -17,9 +17,9 @@ export const CALLER_ROUTES: Record<Caller, readonly string[]> = {
     "POST /grants",
     "DELETE /grants/{grantId}",
     "POST /connect/{connector}/start",
+    "POST /connect/{connector}/finish",
     "GET /internal/virtual-key",
     "POST /internal/token-exchange",
-    "POST /internal/connect/callback",
   ],
   mcp: [
     "GET /internal/signing-keys",

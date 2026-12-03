@@ -5,13 +5,18 @@ import {
   type KeyedRoute,
 } from "@samu/server-kit";
 
-/** Where a route goes: Bifrost (through the filter), the MCP server, or the accounts service. */
-export type RouteTarget = "llm" | "mcp" | "accounts";
+/**
+ * Where a route goes: Bifrost (through the filter), the MCP server, or the accounts service. `client_metadata`
+ * is the one public route the gateway answers itself; it takes no token.
+ */
+export type RouteTarget = "llm" | "mcp" | "accounts" | "client_metadata";
 
 export interface GatewayRoute extends KeyedRoute {
   target: RouteTarget;
   /** Also takes the stricter write limiter (docs/phase4-api.md §2). */
   write?: true;
+  /** The request has no body worth reading: it isn't read or parsed, and none is forwarded. */
+  noBody?: true;
 }
 
 /**
@@ -28,6 +33,14 @@ export const ROUTES: readonly GatewayRoute[] = [
   { key: "GET /grants", target: "accounts" },
   { key: "POST /grants", target: "accounts", write: true },
   { key: "DELETE /grants/{grantId}", target: "accounts", write: true },
+  {
+    key: "POST /connect/{connector}/start",
+    target: "accounts",
+    write: true,
+    noBody: true,
+  },
+  { key: "POST /connect/{connector}/finish", target: "accounts", write: true },
+  { key: "GET /oauth/client-metadata.json", target: "client_metadata" },
 ];
 
 /** Path parameters are validated before anything is forwarded (docs/phase4-api.md §1). */

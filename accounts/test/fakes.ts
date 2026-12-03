@@ -8,11 +8,30 @@ import type {
   UpdateVirtualKey,
 } from "../src/bifrost.js";
 import type {
+  ResolvedCredential,
   CredentialRow,
   CredentialStore,
   CredentialTx,
 } from "../src/credentials.js";
+import type {
+  ClaimedPending,
+  ConnectStore,
+  NewConnection,
+  NewPending,
+} from "../src/connect.js";
 import type { PrincipalSummary } from "../src/grants.js";
+import type {
+  Discovery,
+  Endpoints,
+  OAuthProvider,
+  TokenSet,
+} from "../src/oauth.js";
+import type {
+  ConnectionRecord,
+  ConnectionTx,
+  OAuthConnectionStore,
+} from "../src/oauthConnections.js";
+import { CLIENT_ID, ISSUER, UPSTREAM } from "./oauthFixtures.js";
 
 /** A Bifrost admin that records every write and fails the ones a test switches off. */
 export class FakeBifrost implements BifrostAdmin {
@@ -241,4 +260,242 @@ export class FakeCredentialStore implements CredentialStore, CredentialTx {
       ),
     );
   }
+}
+
+/**
+ * In-memory store for pending OAuth flows and connections, with the semantics the services rely on: a state is
+ * claimed once and only before it expires, saving replaces the principal's connection for the connector under
+ * the same id, and `withConnectionLock` (which `saveConnection` also takes, as the real store does) runs one
+ * transaction at a time per principal and connector.
+ */
+export class FakeOAuthStore implements ConnectStore, OAuthConnectionStore {
+  pendings: Array<NewPending & { usedAt?: Date }> = [];
+  connections: ConnectionRecord[] = [];
+  /** How many times a lock was taken, to show that a fresh token needs none. */
+  lockCount = 0;
+  private seq = 0;
+  private readonly tails = new Map<string, Promise<unknown>>();
+
+  /** Runs `fn` after everything queued before it for the same principal and connector. */
+  private serialized<T>(
+    principalId: string,
+    connectorId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const key = `${principalId}:${connectorId}`;
+    const run = (this.tails.get(key) ?? Promise.resolve()).then(fn);
+    this.tails.set(
+      key,
+      run.catch(() => undefined),
+    );
+    return run;
+  }
+
+  insertPending(pending: NewPending) {
+    this.pendings.push({ ...pending });
+    return Promise.resolve();
+  }
+
+  claimPending(stateHash: Buffer, now: Date) {
+    const found = this.pendings.find(
+      (p) =>
+        p.stateHash.equals(stateHash) &&
+        p.usedAt === undefined &&
+        p.expiresAt > now,
+    );
+    if (!found) return Promise.resolve(undefined);
+    found.usedAt = now;
+    const {
+      stateHash: _hash,
+      expiresAt: _expires,
+      usedAt: _used,
+      ...rest
+    } = found;
+    return Promise.resolve(rest satisfies ClaimedPending);
+  }
+
+  saveConnection(connection: NewConnection) {
+    return this.serialized(connection.principalId, connection.connectorId, () =>
+      Promise.resolve(this.replaceConnection(connection)),
+    );
+  }
+
+  private replaceConnection(connection: NewConnection) {
+    const existing = this.connections.find(
+      (c) =>
+        c.ownerId === connection.principalId &&
+        c.connectorId === connection.connectorId,
+    );
+    const replaced = existing && {
+      issuer: existing.issuer,
+      revocationEndpoint: existing.revocationEndpoint,
+      refreshToken: existing.refreshToken,
+      accessToken: existing.accessToken,
+    };
+    const record: ConnectionRecord = {
+      id: existing?.id ?? `conn-${++this.seq}`,
+      ownerId: connection.principalId,
+      connectorId: connection.connectorId,
+      status: "active",
+      accessToken: connection.tokens.accessToken,
+      refreshToken: connection.tokens.refreshToken,
+      scope: connection.tokens.scope,
+      accessTokenExpiresAt: connection.tokens.expiresAt,
+      issuer: connection.issuer,
+      tokenEndpoint: connection.tokenEndpoint,
+      resource: connection.resource,
+      clientId: connection.clientId,
+      revocationEndpoint: connection.revocationEndpoint,
+      updatedAt: new Date("2026-12-02T10:00:00Z"),
+    };
+    this.connections = [
+      ...this.connections.filter((c) => c !== existing),
+      record,
+    ];
+    return replaced;
+  }
+
+  /** Adds a connection directly, active by default, expiring in an hour from the fake clock's noon. */
+  addConnection(
+    ownerId: string,
+    connectorId: string,
+    overrides: Partial<ConnectionRecord> = {},
+  ): ConnectionRecord {
+    const record: ConnectionRecord = {
+      id: `conn-${++this.seq}`,
+      ownerId,
+      connectorId,
+      status: "active",
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      scope: "relay offline_access",
+      accessTokenExpiresAt: new Date("2026-12-02T13:00:00Z"),
+      issuer: ISSUER,
+      tokenEndpoint: `${ISSUER}/token`,
+      resource: UPSTREAM,
+      clientId: CLIENT_ID,
+      revocationEndpoint: `${ISSUER}/revoke`,
+      updatedAt: new Date("2026-12-02T10:00:00Z"),
+      ...overrides,
+    };
+    this.connections.push(record);
+    return record;
+  }
+
+  getConnection(principalId: string, connectorId: string) {
+    const found = this.connections.find(
+      (c) => c.ownerId === principalId && c.connectorId === connectorId,
+    );
+    return Promise.resolve(found && { ...found });
+  }
+
+  listConnections(principalId: string) {
+    return Promise.resolve(
+      this.connections
+        .filter((c) => c.ownerId === principalId)
+        .map(({ connectorId, status, resource, updatedAt }) => ({
+          connectorId,
+          status,
+          resource,
+          updatedAt,
+        })),
+    );
+  }
+
+  withConnectionLock<T>(
+    principalId: string,
+    connectorId: string,
+    fn: (tx: ConnectionTx) => Promise<T>,
+  ): Promise<T> {
+    return this.serialized(principalId, connectorId, async () => {
+      this.lockCount++;
+      const snapshot = this.connections.map((c) => ({ ...c }));
+      const find = () =>
+        this.connections.find(
+          (c) => c.ownerId === principalId && c.connectorId === connectorId,
+        );
+      try {
+        return await fn({
+          get: () => {
+            const c = find();
+            return Promise.resolve(c && { ...c });
+          },
+          saveTokens: (tokens) => {
+            const c = find();
+            if (c) {
+              c.accessToken = tokens.accessToken;
+              c.refreshToken = tokens.refreshToken ?? c.refreshToken;
+              c.accessTokenExpiresAt = tokens.expiresAt;
+            }
+            return Promise.resolve();
+          },
+          markNeedsReconnect: () => {
+            const c = find();
+            if (c) c.status = "needs_reconnect";
+            return Promise.resolve();
+          },
+          delete: () => {
+            this.connections = this.connections.filter((c) => c !== find());
+            return Promise.resolve();
+          },
+        });
+      } catch (e) {
+        this.connections = snapshot;
+        throw e;
+      }
+    });
+  }
+}
+
+/** An OAuth provider whose answers a test sets; records what it was asked. */
+export class FakeOAuthProvider implements OAuthProvider {
+  readonly clientId = CLIENT_ID;
+  refreshes: Array<{ connection: Endpoints; refreshToken: string }> = [];
+  revocations: Array<{ token: string; kind: string; endpoint: string }> = [];
+  refreshResult: () => Promise<TokenSet> = () =>
+    Promise.resolve({
+      accessToken: "access-2",
+      refreshToken: "refresh-2",
+      scope: undefined,
+      expiresAt: new Date("2026-12-02T13:30:00Z"),
+    });
+  revokeFails = false;
+
+  discover(): Promise<Discovery> {
+    return Promise.reject(new Error("unused"));
+  }
+  newPkce() {
+    return Promise.reject(new Error("unused"));
+  }
+  authorizationUrl(): string {
+    throw new Error("unused");
+  }
+  exchange(): Promise<TokenSet> {
+    return Promise.reject(new Error("unused"));
+  }
+  refresh(connection: Endpoints, refreshToken: string) {
+    this.refreshes.push({ connection, refreshToken });
+    return this.refreshResult();
+  }
+  revoke(
+    connection: { revocationEndpoint: string },
+    token: string,
+    kind: string,
+  ) {
+    this.revocations.push({
+      token,
+      kind,
+      endpoint: connection.revocationEndpoint,
+    });
+    return this.revokeFails
+      ? Promise.reject(new Error("revoke down"))
+      : Promise.resolve();
+  }
+}
+
+/** The fields of a resolved API-key entry; undefined for no entry or an OAuth one. */
+export function apiKeyFields(
+  entry: ResolvedCredential | undefined,
+): Record<string, string> | undefined {
+  return entry?.auth === "api_key" ? entry.fields : undefined;
 }
