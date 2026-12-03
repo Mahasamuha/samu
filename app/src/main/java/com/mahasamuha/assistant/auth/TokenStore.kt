@@ -18,8 +18,10 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Stores the serialized AppAuth state (which holds the refresh token) encrypted with AES-GCM under an
- * Android Keystore key. The key is StrongBox-backed when available, otherwise TEE-backed, and is only
- * usable while the device is unlocked, so the token can't be read while the phone is locked.
+ * Android Keystore key. The key is StrongBox-backed when available, otherwise TEE-backed, and usable only
+ * by this app. The file sits in credential-encrypted storage, so nothing is readable before the first unlock
+ * after boot. The key is deliberately not unlocked-device-bound (2026-12-02): Android's idea of "locked" drifted
+ * from the screen's (after a grace-period wake, or with the phone left on), failing sign-in and sessions.
  */
 class TokenStore(
     context: Context,
@@ -44,7 +46,7 @@ class TokenStore(
         }
     }
 
-    /** Throws if the device is locked or the key was invalidated; callers treat the latter as signed out. */
+    /** Throws if the key was invalidated or the file was sealed by another key; callers treat both as signed out. */
     fun load(): String? {
         if (!exists()) return null
         val bytes = file.readFully()
@@ -73,9 +75,13 @@ class TokenStore(
         }
     }
 
+    @Synchronized
     private fun key(): SecretKey {
         val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
         (keyStore.getKey(KEY_ALIAS, null) as SecretKey?)?.let { return it }
+        // The first key was unlocked-device-bound; a stored state sealed with it no longer decrypts, so the
+        // person signs in again once.
+        if (keyStore.containsAlias(OLD_KEY_ALIAS)) keyStore.deleteEntry(OLD_KEY_ALIAS)
         return try {
             generateKey(strongBox = true)
         } catch (e: StrongBoxUnavailableException) {
@@ -91,7 +97,6 @@ class TokenStore(
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
-                .setUnlockedDeviceRequired(true)
                 .setIsStrongBoxBacked(strongBox)
                 .build()
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).apply { init(spec) }.generateKey()
@@ -99,7 +104,8 @@ class TokenStore(
 
     private companion object {
         const val KEYSTORE = "AndroidKeyStore"
-        const val KEY_ALIAS = "auth_state_key"
+        const val KEY_ALIAS = "auth_state_key_v2"
+        const val OLD_KEY_ALIAS = "auth_state_key"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
     }
 }
