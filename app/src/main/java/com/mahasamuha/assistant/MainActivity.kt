@@ -5,7 +5,6 @@ import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
@@ -39,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import com.mahasamuha.assistant.accounts.ConnectDoneActivity
 import com.mahasamuha.assistant.accounts.ConnectRedirect
@@ -133,7 +133,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openAuthorizationPage(url: String) {
-        CustomTabsIntent.Builder().build().launchUrl(this, Uri.parse(url))
+        CustomTabsIntent.Builder().build().launchUrl(this, url.toUri())
     }
 
     /** Takes the redirect out of the intent so a recreation doesn't replay it; the screen finishes the connect. */

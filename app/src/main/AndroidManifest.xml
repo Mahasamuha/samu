@@ -12,6 +12,11 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
+    <!-- SEND_SMS and CALL_PHONE imply telephony hardware; the app also runs without it (e.g. on a ChromeOS device). -->
+    <uses-feature
+        android:name="android.hardware.telephony"
+        android:required="false" />
+
     <!-- navigate checks that the maps app it's about to open is installed (package visibility). -->
     <queries>
         <package android:name="com.waze" />
@@ -29,6 +34,7 @@
     <application
         android:name=".AssistantApp"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
