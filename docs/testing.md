@@ -114,3 +114,9 @@ pass. `lint` is included so its tooling dependencies are covered; it may report 
 metadata being written. Then review the diff of the metadata file: new entries should match the dependency you
 intended to add or bump, and nothing else (no `<trust>` blanket entries, no unrelated groups). Don't regenerate just
 to make a verification failure go away; a mismatch on an unchanged version is the case the file exists to catch.
+
+One exception to the no-`<trust>` rule: `-sources.jar` and `-javadoc.jar` files, and Gradle's own source distribution
+(`gradle-*-src.zip`), are trusted by pattern in the `<configuration>` block. Android Studio downloads them during sync
+to show library and build-script sources, the command-line builds that generate the metadata never fetch them, and
+they are never on a compile or runtime classpath. Without the rule, Studio sync fails on `:detachedConfiguration*`
+while `./gradlew` and CI pass. Keep the exception to those three patterns.
