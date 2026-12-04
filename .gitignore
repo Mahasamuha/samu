@@ -11,6 +11,8 @@ deploy/local/
 *.keystore
 
 # Android / Gradle
+# Studio's signed-bundle output: the bundle, its R8 mapping, and an upload cert carrying identifying details
+app/release/
 .gradle/
 .kotlin/
 build/

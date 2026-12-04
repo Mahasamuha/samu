@@ -168,8 +168,23 @@ android {
         manifestPlaceholders["appAuthRedirectScheme"] = "com.mahasamuha.assistant"
     }
 
+    // Upload key for Play (Play App Signing re-signs with the app signing key). Configured only when
+    // config.local.properties names a keystore, so debug builds and CI don't need one.
+    val uploadKeystore = localConfig.getProperty("upload.storeFile")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (uploadKeystore != null) {
+            create("upload") {
+                storeFile = file(uploadKeystore)
+                storePassword = localConfigValue("upload.storePassword")
+                keyAlias = localConfigValue("upload.keyAlias")
+                keyPassword = localConfigValue("upload.keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfigs.findByName("upload")?.let { signingConfig = it }
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
