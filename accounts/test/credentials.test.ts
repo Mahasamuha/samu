@@ -538,6 +538,25 @@ describe("CredentialService with OAuth connections", () => {
     );
   });
 
+  test("needsReconnect: an API-key connector is 404 no_credential, an unknown one 404 unknown_connector", async () => {
+    const { service } = withConstellation();
+    await assert.rejects(
+      service.needsReconnect(ME, "brave"),
+      (e) => e instanceof HttpError && e.reason === "no_credential",
+    );
+    await assert.rejects(
+      service.needsReconnect(ME, "nope"),
+      (e) => e instanceof HttpError && e.reason === "unknown_connector",
+    );
+  });
+
+  test("needsReconnect: an OAuth connector forces one refresh", async () => {
+    const { service, oauthStore, provider } = withConstellation();
+    oauthStore.addConnection(ME, "constellation");
+    await service.needsReconnect(ME, "constellation");
+    assert.equal(provider.refreshes.length, 1);
+  });
+
   test("a requested list narrows to the OAuth connector, and an unconfigured one never resolves", async () => {
     const { service, oauthStore } = withConstellation();
     oauthStore.addConnection(ME, "constellation");

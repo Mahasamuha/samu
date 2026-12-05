@@ -232,46 +232,90 @@ export class OAuthConnections {
           const record = await tx.get();
           if (!record || record.status !== "active") return undefined;
           if (this.isFresh(record)) return record;
-          if (!record.refreshToken) {
-            await tx.markNeedsReconnect();
-            log("oauth_needs_reconnect", {
-              principalId,
-              connector: connectorId,
-              reason: "no_refresh_token",
-            });
-            return undefined;
-          }
-          try {
-            const tokens = await this.deps.oauth.refresh(
-              record,
-              record.refreshToken,
-            );
-            await tx.saveTokens(tokens);
-            return {
-              ...record,
-              accessToken: tokens.accessToken,
-              refreshToken: tokens.refreshToken ?? record.refreshToken,
-              accessTokenExpiresAt: tokens.expiresAt,
-            };
-          } catch (e) {
-            if (!(e instanceof RefreshRejected)) throw e;
-            await tx.markNeedsReconnect();
-            log("oauth_needs_reconnect", {
-              principalId,
-              connector: connectorId,
-              reason: e.error,
-            });
-            return undefined;
-          }
+          return this.refreshLocked(tx, record, principalId, connectorId);
         },
       );
     } catch (e) {
-      log("oauth_refresh_failed", {
+      logRefreshFailed(principalId, connectorId, e);
+      return undefined;
+    }
+  }
+
+  /**
+   * The upstream rejected an access token handed out earlier (docs/phase4-api.md §3.2). One forced refresh, even
+   * when the stored token looks fresh: success keeps the connection active, `invalid_grant` (or no refresh token to
+   * try) marks it `needs_reconnect`, and any other failure changes nothing. Marking at once would break a connection
+   * whose token a concurrent refresh just rotated. Never throws on upstream trouble.
+   */
+  async needsReconnect(
+    principalId: string,
+    connectorId: string,
+  ): Promise<void> {
+    try {
+      await this.deps.store.withConnectionLock(
+        principalId,
+        connectorId,
+        async (tx) => {
+          const record = await tx.get();
+          if (!record || record.status !== "active") return;
+          await this.refreshLocked(tx, record, principalId, connectorId);
+        },
+      );
+    } catch (e) {
+      logRefreshFailed(principalId, connectorId, e);
+    }
+  }
+
+  /**
+   * One refresh of an active connection, inside its lock: new tokens stored on success, the connection marked
+   * `needs_reconnect` when there is no refresh token or the server refuses it with `invalid_grant`.
+   * @throws Whatever else the refresh throws; the caller decides what that means.
+   */
+  private async refreshLocked(
+    tx: ConnectionTx,
+    record: ConnectionRecord,
+    principalId: string,
+    connectorId: string,
+  ): Promise<ConnectionRecord | undefined> {
+    if (!record.refreshToken) {
+      await tx.markNeedsReconnect();
+      log("oauth_needs_reconnect", {
         principalId,
         connector: connectorId,
-        error: e instanceof Error ? e.name : "unknown error",
+        reason: "no_refresh_token",
+      });
+      return undefined;
+    }
+    try {
+      const tokens = await this.deps.oauth.refresh(record, record.refreshToken);
+      await tx.saveTokens(tokens);
+      return {
+        ...record,
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken ?? record.refreshToken,
+        accessTokenExpiresAt: tokens.expiresAt,
+      };
+    } catch (e) {
+      if (!(e instanceof RefreshRejected)) throw e;
+      await tx.markNeedsReconnect();
+      log("oauth_needs_reconnect", {
+        principalId,
+        connector: connectorId,
+        reason: e.error,
       });
       return undefined;
     }
   }
+}
+
+function logRefreshFailed(
+  principalId: string,
+  connectorId: string,
+  e: unknown,
+): void {
+  log("oauth_refresh_failed", {
+    principalId,
+    connector: connectorId,
+    error: e instanceof Error ? e.name : "unknown error",
+  });
 }

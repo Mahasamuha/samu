@@ -17,7 +17,8 @@ export type Auth =
       /** Env var holding the upstream MCP URL; the connector is unavailable when it is unset. */
       upstreamUrlEnv: string;
       scopes: string[];
-      capability: {
+      /** Pass-through connectors only; an adapter connector's capability is in capabilities/capabilities.json. */
+      capability?: {
         id: string;
         title: string;
         description: string;
@@ -96,21 +97,16 @@ export const CATALOG: readonly Connector[] = [
       // read-only scope, so the tool allowlist below is what keeps Samu read-only. `offline_access` is for a
       // refresh token. Never `admin` or `register` (docs/phase4-notes.md, V3).
       scopes: ["relay", "offline_access"],
-      capability: {
-        id: "files",
-        title: "Files",
-        description: "Read the user's files and notes.",
-        load: "lazy",
-      },
-      // Read-only on purpose (docs/phase4-plan.md §2, §5): the write tools, delete, move, copy and list_hosts are
-      // left out, and no entry carries a read-back confirmation template.
+      // An adapter connector (docs/phase4-api.md §5): the MCP service's own `files_search` and `files_summarize`
+      // call these upstream tools, and their capability is in capabilities/capabilities.json. Read-only on purpose
+      // (docs/phase4-plan.md §2, §5): the write tools, delete, move, copy, list_directory and list_hosts are left
+      // out, and no entry carries a read-back confirmation template.
       tools: {
         list_shares: { readOnlyHint: true },
-        list_directory: { readOnlyHint: true },
-        read_file: { readOnlyHint: true },
         find_files: { readOnlyHint: true },
         grep_files: { readOnlyHint: true },
         file_info: { readOnlyHint: true },
+        read_file: { readOnlyHint: true },
       },
     },
   },

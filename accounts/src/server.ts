@@ -44,7 +44,7 @@ export interface Deps {
   virtualKeys: { lookup(principalId: string): Promise<string> };
   credentials: Pick<
     CredentialService,
-    "listConnectors" | "put" | "remove" | "resolve"
+    "listConnectors" | "put" | "remove" | "resolve" | "needsReconnect"
   >;
   grants: Pick<GrantService, "list" | "create" | "revoke">;
   connect: Pick<ConnectService, "start" | "finish">;
@@ -235,9 +235,13 @@ export const ROUTES: readonly Route[] = [
   {
     key: "POST /internal/connections/{connector}/needs-reconnect",
     auth: "internal",
-    // Waits for WP-7: until then there is no connection state to mark, and an API key can't need reconnecting.
-    handle: () =>
-      Promise.reject(new HttpError(404, "No connection", {}, "no_credential")),
+    handle: async (context, deps) => {
+      await deps.credentials.needsReconnect(
+        context.principal.id,
+        context.params.connector as string,
+      );
+      return NO_CONTENT;
+    },
   },
 ];
 
