@@ -120,3 +120,11 @@ One exception to the no-`<trust>` rule: `-sources.jar` and `-javadoc.jar` files,
 to show library and build-script sources, the command-line builds that generate the metadata never fetch them, and
 they are never on a compile or runtime classpath. Without the rule, Studio sync fails on `:detachedConfiguration*`
 while `./gradlew` and CI pass. Keep the exception to those three patterns.
+
+# Release builds
+
+Debug builds skip R8, so a release-only crash never shows up in day-to-day testing. Before uploading a bundle, install
+the release APK on the API 37 emulator and launch it: `./gradlew assembleRelease`, sign the unsigned APK with the debug
+keystore (`apksigner sign --ks ~/.android/debug.keystore --ks-pass pass:android --out <signed.apk> <unsigned.apk>`),
+then `adb -s <emulator> install -r <signed.apk>` and open Samu. `app/proguard-rules.pro` explains each rule; the first
+came from a launch crash where R8 moved a Kotlin stdlib class out of its package.
