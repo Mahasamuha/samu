@@ -35,6 +35,13 @@ export class FakeConstellation {
   failAll: number | undefined;
   /** Answer `tools/call` requests with this HTTP status (the handshake succeeds). */
   failToolCalls: number | undefined;
+  /**
+   * Answer `tools/call` for these tools with an HTTP status, only when the call's `share` argument matches (or
+   * for every share when the entry has no `share`): the handshake and other tools succeed.
+   */
+  failTools: Array<{ tool: string; status: number; share?: string }> = [];
+  /** Answer every request with a 307 to this URL. */
+  redirectTo: string | undefined;
 
   private constructor(
     private readonly http: Server,
@@ -62,6 +69,8 @@ export class FakeConstellation {
     this.handlers = new Map();
     this.failAll = undefined;
     this.failToolCalls = undefined;
+    this.failTools = [];
+    this.redirectTo = undefined;
   }
 
   on(tool: string, handler: FakeHandler): void {
@@ -78,16 +87,32 @@ export class FakeConstellation {
     const raw = Buffer.concat(chunks).toString("utf8");
     const body: unknown = raw ? JSON.parse(raw) : undefined;
     const message = body as
-      | { method?: string; params?: { name?: string; arguments?: object } }
+      | {
+          method?: string;
+          params?: { name?: string; arguments?: { share?: string } };
+        }
       | undefined;
     const isToolCall = message?.method === "tools/call";
     if (isToolCall)
       this.wire.push({
         tool: message?.params?.name as string,
-        args: (message?.params?.arguments ?? {}) as Record<string, unknown>,
+        args: message?.params?.arguments ?? {},
       });
+    if (this.redirectTo !== undefined) {
+      res.writeHead(307, { location: this.redirectTo });
+      res.end();
+      return;
+    }
+    const toolArgs = message?.params?.arguments;
+    const failing = this.failTools.find(
+      (f) =>
+        isToolCall &&
+        f.tool === message?.params?.name &&
+        (f.share === undefined || f.share === toolArgs?.share),
+    );
     const status =
-      this.failAll ?? (isToolCall ? this.failToolCalls : undefined);
+      this.failAll ??
+      (isToolCall ? (this.failToolCalls ?? failing?.status) : undefined);
     if (status !== undefined) {
       res.writeHead(status, { "content-type": "application/json" });
       res.end('{"error":"leaked-upstream-detail /private/path"}');

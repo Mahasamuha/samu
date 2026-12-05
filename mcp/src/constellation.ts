@@ -27,7 +27,8 @@ export class UpstreamFailure extends Error {
 /** The upstream tool ran and reported an error (a directory, a file past its size cap, a share that went away). */
 export class UpstreamToolError extends Error {}
 
-class ResponseTooLarge extends Error {}
+/** A response body passed the ceiling. */
+export class ResponseTooLarge extends Error {}
 
 /**
  * `base` with a ceiling on every response body: the stream errors once it passes `maxBytes`, so one huge line
@@ -38,7 +39,8 @@ export function ceilingFetch(
   maxBytes: number,
 ): typeof fetch {
   return async (input, init) => {
-    const response = await base(input, init);
+    // A redirect is a failure: the target is never contacted, and the bearer never leaves for another URL.
+    const response = await base(input, { ...init, redirect: "error" });
     const declared = Number(response.headers.get("content-length"));
     if (Number.isFinite(declared) && declared > maxBytes) {
       await response.body?.cancel();

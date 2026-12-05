@@ -16,6 +16,9 @@ export interface OAuthCredential {
 
 export type Credential = ApiKeyCredential | OAuthCredential;
 
+/** What accounts says about an OAuth connection after an upstream 401. */
+export type ConnectionStatus = "active" | "needs_reconnect";
+
 /** The fields of an API-key credential; undefined for anything else (absent, or an OAuth connection). */
 export function apiKeyFields(
   credential: Credential | undefined,
@@ -45,9 +48,14 @@ export interface CredentialSource {
 
   /**
    * Tells accounts an OAuth upstream rejected the caller's token, so it can refresh once and mark the connection
-   * `needs_reconnect` if that fails (docs/phase4-api.md §3.2). Never throws: the tool answers the same way either way.
+   * `needs_reconnect` if that fails (docs/phase4-api.md §3.2).
+   * @returns `needs_reconnect` when the connection is dead, `active` when it may still work (try again).
+   * @throws HttpError 503 `accounts_unavailable` when accounts can't answer.
    */
-  markNeedsReconnect(authorization: string, connector: string): Promise<void>;
+  markNeedsReconnect(
+    authorization: string,
+    connector: string,
+  ): Promise<ConnectionStatus>;
 }
 
 export interface AccountsCredentialsOptions {
@@ -94,23 +102,28 @@ export class AccountsCredentials implements CredentialSource {
   async markNeedsReconnect(
     authorization: string,
     connector: string,
-  ): Promise<void> {
-    try {
-      const response = await requestAccounts(
-        this.options,
-        "POST",
-        `/internal/connections/${encodeURIComponent(connector)}/needs-reconnect`,
-        { authorization },
-      );
+  ): Promise<ConnectionStatus> {
+    const response = await requestAccounts(
+      this.options,
+      "POST",
+      `/internal/connections/${encodeURIComponent(connector)}/needs-reconnect`,
+      { authorization },
+    );
+    if (!response.ok) {
       await response.body?.cancel();
-      if (!response.ok)
-        log("accounts_rejected_needs_reconnect", {
-          connector,
-          status: response.status,
-        });
-    } catch {
-      // requestAccounts already logged the unreachable service; the caller's answer doesn't depend on this.
+      log("accounts_rejected_needs_reconnect", {
+        connector,
+        status: response.status,
+      });
+      throw accountsUnavailable();
     }
+    const body = (await response.json().catch(() => undefined)) as
+      { status?: unknown } | undefined;
+    if (body?.status !== "active" && body?.status !== "needs_reconnect") {
+      log("accounts_bad_needs_reconnect_response", { connector });
+      throw accountsUnavailable();
+    }
+    return body.status;
   }
 }
 

@@ -48,6 +48,8 @@ export interface ServerDeps {
   fetchFn?: typeof fetch;
   /** Replaces the 5 s per upstream call (tests). */
   upstreamTimeoutMs?: number;
+  /** Replaces the 25 s total budget of a files tool call (tests). */
+  totalBudgetMs?: number;
 }
 
 /**
@@ -142,6 +144,15 @@ export function createHandlers(
         credentials: deps.credentials,
         fetchFn: deps.fetchFn,
         upstreamTimeoutMs: deps.upstreamTimeoutMs,
+        totalBudgetMs: deps.totalBudgetMs,
+        resolveCredential: async () =>
+          oauthConnection(
+            (
+              await deps.credentials.resolve(principal.authorization, [
+                TOOL_CONNECTORS.files_search as string,
+              ])
+            )[TOOL_CONNECTORS.files_search as string],
+          ),
       };
       registerFilesSearch(server, files);
       registered++;
@@ -381,7 +392,7 @@ function registerFilesSearch(server: McpServer, files: FilesContext): void {
         `Returns up to ${filesMaxResults} matches as share and path, the first found and in no particular order (not ranked). ` +
         "When truncated is true there are more: use a narrower pattern or name the shares. " +
         "by name: pattern is a glob over file names, such as *.pdf or boiler*. " +
-        "by content: pattern is a literal string, case-sensitive; matching lines come back with it. " +
+        "by content: pattern is a literal string, case-sensitive; it finds files that contain it, and no file text comes back. " +
         "Tell the user where a file is as its share and file name.",
       inputSchema: {
         pattern: z

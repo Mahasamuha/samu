@@ -10,8 +10,9 @@ import type { CredentialSource, OAuthCredential } from "./credentials.js";
 
 /**
  * The files tools (docs/phase4-api.md §5): `files_search` and `files_summarize`, backed by the person's Constellation.
- * File text goes only to the summarizer, never back to the assistant's model. Logs carry connector, operation,
- * status, `ms` and counts; never patterns, paths, file text or summaries.
+ * File text reaches only the summarizer; the assistant's model gets share-and-path links, and summaries when the
+ * summarizer is on. Logs carry connector, operation, status, `ms` and counts; never patterns, paths, file text or
+ * summaries.
  */
 
 /** A failure whose message is safe for the model: the SDK turns it into an `isError` result. */
@@ -27,10 +28,12 @@ const SUMMARY_UNAVAILABLE_MESSAGE = "Summaries are unavailable right now.";
 const CONNECTOR = "constellation";
 /** Default for `FilesContext.upstreamTimeoutMs`. */
 const UPSTREAM_TIMEOUT_MS = 5_000;
-/** The summarizer's own upstream call is 20 s (docs/phase4-api.md §3a). */
-const SUMMARIZER_TIMEOUT_MS = 30_000;
-const MAX_LINES_PER_FILE = 3;
-const MAX_LINE_CHARS = 200;
+/** Total budget of one tool call: the phone gives up at 30 s (docs/phase4-api.md §5). */
+const TOTAL_BUDGET_MS = 25_000;
+/** Under this much time left, the summarizer isn't called. */
+const MIN_SUMMARIZER_MS = 2_000;
+/** The phone caps a tool reply at 64 KiB; replies are held to this many bytes of JSON. */
+export const REPLY_BUDGET_BYTES = 48 * 1024;
 const MAX_PATH_CHARS = 1024;
 const MAX_LABEL_CHARS = 512;
 const MAX_SUMMARY_CHARS = 2000;
@@ -47,9 +50,13 @@ export interface FilesContext {
   /** The internal token the caller presented: sent to accounts and to the summarizer, which each verify it. */
   authorization: string;
   credentials: Pick<CredentialSource, "markNeedsReconnect">;
+  /** Resolves the caller's Constellation connection again, after accounts says a 401 didn't kill it. */
+  resolveCredential: () => Promise<OAuthCredential | undefined>;
   fetchFn?: typeof fetch;
   /** Per upstream call, and for connecting; tests shorten it. */
   upstreamTimeoutMs?: number;
+  /** Replaces the 25 s total budget (tests). */
+  totalBudgetMs?: number;
 }
 
 /** `host` is present only when Constellation's `list_shares` reported one for the share. */
@@ -57,7 +64,6 @@ export interface SearchResult {
   share: string;
   host?: string;
   path: string;
-  lines?: Array<{ line: number; text: string }>;
 }
 
 export interface SearchOutcome {
@@ -88,110 +94,174 @@ interface Share {
   host: string | undefined;
 }
 
+/** What is left of one tool call's budget, and the timeout for the next upstream call. */
+interface Limits {
+  remaining(): number;
+  timeout(): number;
+}
+
 /** Every upstream response passes through a ceiling of this many bytes (docs/phase4-api.md §5). */
 export function responseCeiling(documentBytes: number): number {
   return Math.max(4 * documentBytes + 64 * 1024, 256 * 1024);
 }
 
-function timeoutOf(ctx: FilesContext): number {
-  return ctx.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
-}
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
-/** Opens one Constellation session for the operation, closes it after, and maps upstream failures to `FilesError`. */
+/**
+ * Opens one Constellation session for the operation, closes it after, and maps upstream failures to `FilesError`.
+ * After a 401 it asks accounts whether the connection is really dead: if so, the reconnect message; if not, the
+ * credential is resolved again and the whole operation runs once more, with no second retry.
+ */
 async function withConstellation<T>(
   ctx: FilesContext,
   operation: string,
-  run: (upstream: Constellation) => Promise<T>,
+  run: (upstream: Constellation, limits: Limits) => Promise<T>,
 ): Promise<T> {
   const started = performance.now();
   const ms = () => Math.round(performance.now() - started);
-  let upstream: Constellation | undefined;
+  const budget = ctx.totalBudgetMs ?? TOTAL_BUDGET_MS;
+  const perCall = ctx.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
+  const limits: Limits = {
+    remaining: () => budget - (performance.now() - started),
+    timeout: () =>
+      Math.max(1, Math.floor(Math.min(perCall, limits.remaining()))),
+  };
+  const attempt = async (credential: OAuthCredential): Promise<T> => {
+    let upstream: Constellation | undefined;
+    try {
+      upstream = await Constellation.open(
+        {
+          credential,
+          maxResponseBytes: responseCeiling(ctx.config.filesMaxDocumentBytes),
+          fetchFn: ctx.fetchFn,
+        },
+        limits.timeout(),
+      );
+      return await run(upstream, limits);
+    } finally {
+      await upstream?.close();
+    }
+  };
+
   try {
-    upstream = await Constellation.open(
-      {
-        credential: ctx.credential,
-        maxResponseBytes: responseCeiling(ctx.config.filesMaxDocumentBytes),
-        fetchFn: ctx.fetchFn,
-      },
-      timeoutOf(ctx),
-    );
-    return await run(upstream);
-  } catch (e) {
-    if (e instanceof FilesError) throw e;
-    if (e instanceof UpstreamUnauthorized) {
+    try {
+      return await attempt(ctx.credential);
+    } catch (e) {
+      if (!(e instanceof UpstreamUnauthorized)) throw e;
       log(operation, {
         connector: CONNECTOR,
         status: "unauthorized",
         ms: ms(),
       });
-      await ctx.credentials.markNeedsReconnect(ctx.authorization, CONNECTOR);
-      throw new FilesError(RECONNECT_MESSAGE);
+      return await retryAfterUnauthorized(ctx, attempt);
     }
+  } catch (e) {
+    if (e instanceof FilesError) throw e;
     log(operation, {
       connector: CONNECTOR,
       status: e instanceof UpstreamFailure && e.timedOut ? "timeout" : "failed",
       ms: ms(),
     });
     throw new FilesError(UNAVAILABLE_MESSAGE);
-  } finally {
-    await upstream?.close();
+  }
+}
+
+async function retryAfterUnauthorized<T>(
+  ctx: FilesContext,
+  attempt: (credential: OAuthCredential) => Promise<T>,
+): Promise<T> {
+  let status: "active" | "needs_reconnect";
+  let fresh: OAuthCredential | undefined;
+  try {
+    status = await ctx.credentials.markNeedsReconnect(
+      ctx.authorization,
+      CONNECTOR,
+    );
+    if (status === "needs_reconnect") throw new FilesError(RECONNECT_MESSAGE);
+    fresh = await ctx.resolveCredential();
+  } catch (e) {
+    if (e instanceof FilesError) throw e;
+    throw new FilesError(UNAVAILABLE_MESSAGE);
+  }
+  if (!fresh) throw new FilesError(UNAVAILABLE_MESSAGE);
+  try {
+    return await attempt(fresh);
+  } catch (e) {
+    if (e instanceof UpstreamUnauthorized)
+      throw new FilesError(RECONNECT_MESSAGE);
+    throw e;
   }
 }
 
 /**
  * Searches the person's shares, in parallel, for a file name glob or a literal string in contents. Results are
- * joined in share order and cut to the first `filesMaxResults`; Constellation gives no ranking.
+ * joined in share order and cut to the first `filesMaxResults`; Constellation gives no ranking. Only share and
+ * path come back: no matching lines (docs/phase4-api.md §5).
  */
 export async function filesSearch(
   ctx: FilesContext,
   args: { pattern: string; by: "name" | "content"; shares?: string[] },
 ): Promise<SearchOutcome> {
   const started = performance.now();
-  const outcome = await withConstellation(ctx, "files_search", async (up) => {
-    const known = await listShares(up, timeoutOf(ctx));
-    const skippedShares: SearchOutcome["skippedShares"] = [];
-    let targets = known;
-    if (args.shares && args.shares.length > 0) {
-      targets = [];
-      for (const name of new Set(args.shares)) {
-        const found = known.filter((s) => s.share === name);
-        if (found.length === 0)
-          skippedShares.push({ share: name, reason: "unknown" });
-        targets.push(...found);
+  const outcome = await withConstellation(
+    ctx,
+    "files_search",
+    async (up, limits) => {
+      const known = await listShares(up, limits);
+      const skippedShares: SearchOutcome["skippedShares"] = [];
+      let targets = known;
+      if (args.shares && args.shares.length > 0) {
+        targets = [];
+        for (const name of new Set(args.shares)) {
+          const found = known.filter((s) => s.share === name);
+          if (found.length === 0)
+            skippedShares.push({ share: name, reason: "unknown" });
+          targets.push(...found);
+        }
       }
-    }
 
-    const settled = await Promise.allSettled(
-      targets.map((target) =>
-        searchShare(up, ctx.config, target, args, timeoutOf(ctx)),
-      ),
-    );
-    const found: SearchResult[] = [];
-    let upstreamTruncated = false;
-    settled.forEach((result, i) => {
-      const share = targets[i]?.share as string;
-      if (result.status === "fulfilled") {
-        found.push(...result.value.results);
-        upstreamTruncated ||= result.value.truncated;
-        return;
-      }
-      if (result.reason instanceof UpstreamUnauthorized) throw result.reason;
-      const timedOut =
-        result.reason instanceof UpstreamFailure && result.reason.timedOut;
-      skippedShares.push({
-        share,
-        reason: timedOut ? "timeout" : "unavailable",
+      const settled = await Promise.allSettled(
+        targets.map((target) =>
+          searchShare(up, ctx.config, target, args, limits),
+        ),
+      );
+      const found: SearchResult[] = [];
+      let upstreamTruncated = false;
+      settled.forEach((result, i) => {
+        const share = targets[i]?.share as string;
+        if (result.status === "fulfilled") {
+          found.push(...result.value.results);
+          upstreamTruncated ||= result.value.truncated;
+          return;
+        }
+        // One share's 401 means the connection is in doubt: no partial results.
+        if (result.reason instanceof UpstreamUnauthorized) throw result.reason;
+        const timedOut =
+          result.reason instanceof UpstreamFailure && result.reason.timedOut;
+        skippedShares.push({
+          share,
+          reason: timedOut ? "timeout" : "unavailable",
+        });
       });
-    });
 
-    const results = found.slice(0, ctx.config.filesMaxResults);
-    return {
-      results,
-      truncated: upstreamTruncated || found.length > results.length,
-      seen: found.length,
-      skippedShares,
-    } satisfies SearchOutcome;
-  });
+      const results = found.slice(0, ctx.config.filesMaxResults);
+      const reply: SearchOutcome = {
+        results,
+        truncated: upstreamTruncated || found.length > results.length,
+        seen: found.length,
+        skippedShares,
+      };
+      // The phone caps a reply at 64 KiB: drop trailing results until it fits.
+      while (
+        reply.results.length > 0 &&
+        jsonBytes(reply) > REPLY_BUDGET_BYTES
+      ) {
+        reply.results.pop();
+        reply.truncated = true;
+      }
+      return reply;
+    },
+  );
   log("files_search", {
     connector: CONNECTOR,
     status: "ok",
@@ -209,59 +279,33 @@ async function searchShare(
   config: Pick<Config, "filesMaxResults">,
   target: Share,
   args: { pattern: string; by: "name" | "content" },
-  timeoutMs: number,
+  limits: Limits,
 ): Promise<{ results: SearchResult[]; truncated: boolean }> {
-  const common = {
-    share: target.share,
-    ...(target.host ? { host: target.host } : {}),
-    pattern: args.pattern,
-    // Constellation may not apply `limit` yet; unknown arguments are ignored, and the cut below holds either way.
-    limit: config.filesMaxResults,
-  };
-  if (args.by === "name") {
-    const reply = await up.call(
-      "find_files",
-      { ...common, type: "glob" },
-      timeoutMs,
-    );
-    const matches = Array.isArray(reply.matches) ? reply.matches : [];
-    const results = matches
-      .filter(isShortString)
-      .map((path) => ({ share: target.share, ...hostOf(target), path }));
-    return {
-      results: results.slice(0, config.filesMaxResults),
-      truncated:
-        reply.truncated === true || results.length > config.filesMaxResults,
-    };
-  }
   const reply = await up.call(
-    "grep_files",
-    { ...common, type: "literal" },
-    timeoutMs,
-  );
-  const entries = Array.isArray(reply.results) ? reply.results : [];
-  const results: SearchResult[] = [];
-  for (const entry of entries as unknown[]) {
-    if (!isRecord(entry) || !isShortString(entry.file)) continue;
-    const lines = (Array.isArray(entry.matches) ? entry.matches : [])
-      .filter(isRecord)
-      .filter((m) => typeof m.line === "number" && typeof m.text === "string")
-      .slice(0, MAX_LINES_PER_FILE)
-      .map((m) => ({
-        line: m.line as number,
-        text: (m.text as string).slice(0, MAX_LINE_CHARS),
-      }));
-    results.push({
+    args.by === "name" ? "find_files" : "grep_files",
+    {
       share: target.share,
-      ...hostOf(target),
-      path: entry.file,
-      ...(lines.length > 0 ? { lines } : {}),
-    });
-  }
+      ...(target.host ? { host: target.host } : {}),
+      pattern: args.pattern,
+      type: args.by === "name" ? "glob" : "literal",
+      // Constellation may not apply `limit` yet; unknown arguments are ignored, and the cut below holds either way.
+      limit: config.filesMaxResults,
+    },
+    limits.timeout(),
+  );
+  // Name search returns paths; content search returns files with their matching lines, which are dropped here.
+  const paths: unknown[] =
+    args.by === "name"
+      ? asArray(reply.matches)
+      : asArray(reply.results)
+          .filter(isRecord)
+          .map((entry) => entry.file);
+  const all = paths
+    .filter(isShortString)
+    .map((path) => ({ share: target.share, ...hostOf(target), path }));
   return {
-    results: results.slice(0, config.filesMaxResults),
-    truncated:
-      reply.truncated === true || results.length > config.filesMaxResults,
+    results: all.slice(0, config.filesMaxResults),
+    truncated: reply.truncated === true || all.length > config.filesMaxResults,
   };
 }
 
@@ -284,8 +328,8 @@ export async function filesSummarize(
   const outcome = await withConstellation(
     ctx,
     "files_summarize",
-    async (up) => {
-      const known = await listShares(up, timeoutOf(ctx));
+    async (up, limits) => {
+      const known = await listShares(up, limits);
       const chosen = args.files.slice(0, ctx.config.filesMaxDocuments);
       const skipped: SummarizeOutcome["skipped"] = args.files
         .slice(ctx.config.filesMaxDocuments)
@@ -312,13 +356,7 @@ export async function filesSummarize(
       const excerpts = await Promise.all(
         located.map(({ resolved, link }) =>
           resolved.target
-            ? fetchExcerpt(
-                up,
-                ctx.config,
-                resolved.target,
-                link.path,
-                timeoutOf(ctx),
-              )
+            ? fetchExcerpt(up, ctx.config, resolved.target, link.path, limits)
             : Promise.resolve<Excerpt>({
                 kind: "skip",
                 reason: resolved.reason,
@@ -350,7 +388,7 @@ export async function filesSummarize(
       const summaries =
         documents.length === 0
           ? new Map<string, string>()
-          : await summarize(ctx, documents, args.question);
+          : await summarize(ctx, documents, args.question, limits);
       const summarized: SummarizeOutcome["documents"] = [];
       sent.forEach((file, i) => {
         const summary = summaries.get(String(i));
@@ -364,7 +402,18 @@ export async function filesSummarize(
           truncated: (documents[i] as { truncated: boolean }).truncated,
         });
       });
-      return { documents: summarized, skipped } satisfies SummarizeOutcome;
+      const reply: SummarizeOutcome = { documents: summarized, skipped };
+      // The phone caps a reply at 64 KiB: move trailing documents into `skipped` until it fits.
+      // Dropped ones go in front of the later skips, so they stay in the order the person asked.
+      const dropAt = reply.skipped.length;
+      while (jsonBytes(reply) > REPLY_BUDGET_BYTES) {
+        const dropped = reply.documents.pop();
+        if (dropped) {
+          const { summary: _summary, truncated: _truncated, ...link } = dropped;
+          reply.skipped.splice(dropAt, 0, { ...link, reason: "over_limit" });
+        } else if (!reply.skipped.pop()) break;
+      }
+      return reply;
     },
   );
   log("files_summarize", {
@@ -408,7 +457,7 @@ async function fetchExcerpt(
   config: Pick<Config, "filesMaxDocumentBytes">,
   target: Share,
   path: string,
-  timeoutMs: number,
+  limits: Limits,
 ): Promise<Excerpt> {
   const location = {
     share: target.share,
@@ -416,7 +465,7 @@ async function fetchExcerpt(
     relative_path: path,
   };
   try {
-    const info = await up.call("file_info", location, timeoutMs);
+    const info = await up.call("file_info", location, limits.timeout());
     if (info.type !== "file") return { kind: "skip", reason: "not_a_file" };
     const endLine = Math.max(50, Math.floor(config.filesMaxDocumentBytes / 40));
     const read = await up.call(
@@ -428,10 +477,10 @@ async function fetchExcerpt(
         // Constellation may not apply `max_bytes` yet; unknown arguments are ignored, and the cut below holds.
         max_bytes: config.filesMaxDocumentBytes,
       },
-      timeoutMs,
+      limits.timeout(),
     );
     if (typeof read.content !== "string")
-      return { kind: "skip", reason: "not_text" };
+      return { kind: "skip", reason: "unreadable" };
     const { text, cut } = cutUtf8(read.content, config.filesMaxDocumentBytes);
     // NUL bytes or a replacement character mean binary data read as text.
     if (text.includes("\0") || text.includes("�"))
@@ -439,12 +488,18 @@ async function fetchExcerpt(
     if (text.trim() === "") return { kind: "skip", reason: "empty" };
     const moreLines =
       typeof read.total_lines === "number" && read.total_lines > endLine;
-    return { kind: "text", text, truncated: cut || moreLines };
+    // Constellation cutting at `max_bytes` leaves exactly that many bytes, so reaching the limit means cut.
+    const atLimit =
+      Buffer.byteLength(read.content) >= config.filesMaxDocumentBytes;
+    return {
+      kind: "text",
+      text,
+      truncated: cut || moreLines || read.truncated === true || atLimit,
+    };
   } catch (e) {
     if (e instanceof UpstreamUnauthorized) throw e;
-    // The upstream tool refusing a file that file_info described means it isn't something to read as text.
     if (e instanceof UpstreamToolError)
-      return { kind: "skip", reason: "not_text" };
+      return { kind: "skip", reason: "unreadable" };
     return { kind: "skip", reason: "unavailable" };
   }
 }
@@ -463,8 +518,8 @@ export function cutUtf8(
 }
 
 /**
- * One request to the summarizer, as the asking person (their internal token). Any failure is a `FilesError` with
- * a short message and the status logged, never the file text.
+ * One request to the summarizer, as the asking person (their internal token), with whatever is left of the tool's
+ * budget. Any failure is a `FilesError` with a short message and the status logged, never the file text.
  */
 async function summarize(
   ctx: FilesContext,
@@ -475,6 +530,7 @@ async function summarize(
     truncated: boolean;
   }>,
   question: string | undefined,
+  limits: Limits,
 ): Promise<Map<string, string>> {
   const summarizer = ctx.config.summarizer;
   if (!summarizer) throw new FilesError(SUMMARY_UNAVAILABLE_MESSAGE);
@@ -487,6 +543,9 @@ async function summarize(
     });
     throw new FilesError(message);
   };
+  const left = limits.remaining();
+  if (left < MIN_SUMMARIZER_MS)
+    return fail("deadline", SUMMARY_UNAVAILABLE_MESSAGE);
   let response: Response;
   try {
     response = await (ctx.fetchFn ?? globalThis.fetch)(
@@ -502,7 +561,7 @@ async function summarize(
           ...(question ? { question } : {}),
           documents,
         }),
-        signal: AbortSignal.timeout(SUMMARIZER_TIMEOUT_MS),
+        signal: AbortSignal.timeout(Math.floor(left)),
       },
     );
   } catch (e) {
@@ -515,6 +574,13 @@ async function summarize(
   }
   if (!response.ok) {
     await response.body?.cancel();
+    if (response.status === 413) {
+      // The summarizer's limits are below this service's: a configuration error, never the person's doing.
+      log("summarizer_limits_mismatch", {
+        documents: documents.length,
+        bytes: documents.reduce((n, d) => n + Buffer.byteLength(d.text), 0),
+      });
+    }
     return fail(
       response.status,
       response.status === 403
@@ -537,22 +603,24 @@ async function summarize(
   return summaries;
 }
 
-async function listShares(
-  up: Constellation,
-  timeoutMs: number,
-): Promise<Share[]> {
-  const reply = await up.call("list_shares", {}, timeoutMs);
-  const entries: unknown[] = Array.isArray(reply.shares) ? reply.shares : [];
-  return entries.filter(isRecord).flatMap((entry) =>
-    typeof entry.share === "string" && entry.share !== ""
-      ? [
-          {
-            share: entry.share,
-            host: typeof entry.host === "string" ? entry.host : undefined,
-          },
-        ]
-      : [],
-  );
+async function listShares(up: Constellation, limits: Limits): Promise<Share[]> {
+  const reply = await up.call("list_shares", {}, limits.timeout());
+  return asArray(reply.shares)
+    .filter(isRecord)
+    .flatMap((entry) =>
+      typeof entry.share === "string" && entry.share !== ""
+        ? [
+            {
+              share: entry.share,
+              host: typeof entry.host === "string" ? entry.host : undefined,
+            },
+          ]
+        : [],
+    );
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

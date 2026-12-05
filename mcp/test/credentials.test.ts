@@ -129,31 +129,44 @@ describe("AccountsCredentials", () => {
     assert.deepEqual(await credentials.resolve("Bearer x"), {});
   });
 
-  test("markNeedsReconnect posts with both tokens and no body", async () => {
-    const { calls, credentials } = client(
-      () => new Response(null, { status: 204 }),
-    );
-    await credentials.markNeedsReconnect("Bearer internal", "constellation");
-    assert.equal(
-      calls[0]?.url,
-      "http://accounts.invalid:8080/internal/connections/constellation/needs-reconnect",
-    );
-    assert.equal(calls[0]?.init.method, "POST");
-    assert.deepEqual(calls[0]?.init.headers, {
-      [SERVICE_TOKEN_HEADER]: "service-token",
-      authorization: "Bearer internal",
-    });
-    assert.equal(calls[0]?.init.body, undefined);
+  test("markNeedsReconnect posts with both tokens and no body, and returns the status accounts answers", async () => {
+    for (const status of ["active", "needs_reconnect"] as const) {
+      const { calls, credentials } = client(() => resolved({ status }));
+      assert.equal(
+        await credentials.markNeedsReconnect(
+          "Bearer internal",
+          "constellation",
+        ),
+        status,
+      );
+      assert.equal(
+        calls[0]?.url,
+        "http://accounts.invalid:8080/internal/connections/constellation/needs-reconnect",
+      );
+      assert.equal(calls[0]?.init.method, "POST");
+      assert.deepEqual(calls[0]?.init.headers, {
+        [SERVICE_TOKEN_HEADER]: "service-token",
+        authorization: "Bearer internal",
+      });
+      assert.equal(calls[0]?.init.body, undefined);
+    }
   });
 
-  test("markNeedsReconnect never throws: a refusal or an unreachable accounts is only logged", async () => {
+  test("markNeedsReconnect: a refusal, a bad body or an unreachable accounts is 503 accounts_unavailable", async () => {
     for (const reply of [
       new Response(null, { status: 404 }),
       new Response(null, { status: 503 }),
+      new Response(null, { status: 204 }),
+      resolved({ status: "weird" }),
+      resolved({}),
+      new Response("not json"),
       new Error("connect ECONNREFUSED"),
     ]) {
       const { credentials } = client(() => reply);
-      await credentials.markNeedsReconnect("Bearer x", "constellation");
+      await assert.rejects(
+        credentials.markNeedsReconnect("Bearer x", "constellation"),
+        (e) => e instanceof HttpError && e.reason === "accounts_unavailable",
+      );
     }
   });
 

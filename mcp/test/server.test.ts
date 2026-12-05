@@ -463,7 +463,7 @@ test("accounts failing is a 503 accounts_unavailable, not an empty tool list", a
     credentials: {
       resolve: () =>
         Promise.reject(new HttpError(503, "down", {}, "accounts_unavailable")),
-      markNeedsReconnect: () => Promise.resolve(),
+      markNeedsReconnect: () => Promise.resolve("active" as const),
     },
   });
   const server = createServer((req, res) => void handle(req, res));

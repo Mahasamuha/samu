@@ -7,22 +7,38 @@ import {
   describe,
   test,
 } from "node:test";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { SERVICE_TOKEN_HEADER } from "@samu/server-kit";
 import { captureLogs } from "@samu/server-kit/testing";
 import type { CapabilityCatalog } from "../src/capabilities.js";
 import type { Config } from "../src/config.js";
-import { ceilingFetch } from "../src/constellation.js";
+import {
+  ceilingFetch,
+  Constellation,
+  ResponseTooLarge,
+  UpstreamFailure,
+} from "../src/constellation.js";
 import type { OAuthCredential } from "../src/credentials.js";
-import { cutUtf8, RECONNECT_MESSAGE, responseCeiling } from "../src/files.js";
+import {
+  cutUtf8,
+  RECONNECT_MESSAGE,
+  REPLY_BUDGET_BYTES,
+  responseCeiling,
+} from "../src/files.js";
 import {
   connectorsFor,
   createHandlers,
   type Principal,
 } from "../src/server.js";
 import { delay, FakeConstellation } from "./fakeConstellation.js";
-import { fakeCredentials, testConfig } from "./helpers.js";
+import {
+  fakeCredentials,
+  testConfig,
+  type FakeCredentialSource,
+} from "./helpers.js";
 
 const INTERNAL = "Bearer internal-token-of-the-asking-person";
 const SUMMARIZER_URL = "http://summarizer.invalid:8080";
@@ -103,16 +119,13 @@ beforeEach(() => {
   }));
 });
 afterEach(() => {
-  assert.equal(
-    fake.calls.filter((c) => c.tool === "write_file").length,
-    0,
-    "a tool outside the allowlist was called",
-  );
-  assert.equal(
-    fake.calls.filter((c) => c.tool === "list_directory").length,
-    0,
-    "a tool outside the allowlist was called",
-  );
+  // The wire log, not the handlers': a call the schema parse rejected would never reach a handler.
+  for (const tool of ["write_file", "list_directory"])
+    assert.equal(
+      fake.wire.filter((c) => c.tool === tool).length,
+      0,
+      `${tool} is outside the allowlist and was called`,
+    );
 });
 
 const routedFetch: typeof fetch = (input, init) => {
@@ -143,6 +156,9 @@ interface Options {
   /** Left out when false: the caller has no Constellation connection. */
   connected?: boolean;
   timeoutMs?: number;
+  totalBudgetMs?: number;
+  /** Runs on the credential source before the server is built. */
+  prepare?: (credentials: FakeCredentialSource) => void;
 }
 
 async function connect(options: Options = {}) {
@@ -154,6 +170,7 @@ async function connect(options: Options = {}) {
   const credentials = fakeCredentials(
     options.connected === false ? {} : { constellation: credential },
   );
+  options.prepare?.(credentials);
   const config = testConfig({
     ...(options.summarizer
       ? { summarizer: { url: SUMMARIZER_URL, token: SUMMARIZER_TOKEN } }
@@ -165,6 +182,7 @@ async function connect(options: Options = {}) {
     credentials,
     fetchFn: routedFetch,
     upstreamTimeoutMs: options.timeoutMs,
+    totalBudgetMs: options.totalBudgetMs,
   }).buildServer(principal);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
@@ -422,17 +440,17 @@ describe("files_search", () => {
     assert.ok(!textOf(result).includes("private"));
   });
 
-  test("a content search is a literal grep: three lines a file at most, each cut to 200 characters", async () => {
+  test("a content search is a literal grep that returns files only: no matching lines, no file text", async () => {
     fake.on("grep_files", () => ({
       results: [
         {
           file: "boiler.md",
           matches: Array.from({ length: 5 }, (_, i) => ({
             line: i + 1,
-            text: "x".repeat(500),
+            text: FILE_TEXT,
           })),
         },
-        { file: "other.md", matches: [{ line: 9, text: "short" }] },
+        { file: "other.md", matches: [{ line: 9, text: FILE_TEXT }] },
       ],
       truncated: false,
     }));
@@ -441,16 +459,12 @@ describe("files_search", () => {
       by: "content",
       shares: ["notes"],
     });
-    const body = searchBody(result);
-    assert.equal(body.results.length, 2);
-    assert.equal(body.results[0]?.lines?.length, 3);
-    assert.equal(body.results[0]?.lines?.[0]?.text.length, 200);
-    assert.deepEqual(body.results[1], {
-      share: "notes",
-      host: "host-a",
-      path: "other.md",
-      lines: [{ line: 9, text: "short" }],
-    });
+    assert.deepEqual(searchBody(result).results, [
+      { share: "notes", host: "host-a", path: "boiler.md" },
+      { share: "notes", host: "host-a", path: "other.md" },
+    ]);
+    assert.ok(!textOf(result).includes(FILE_TEXT));
+    assert.doesNotMatch(textOf(result), /lines/);
     const wire = fake.wire.find((c) => c.tool === "grep_files");
     assert.equal(wire?.args.type, "literal");
     assert.equal(fake.calls.filter((c) => c.tool === "find_files").length, 0);
@@ -707,12 +721,17 @@ describe("files_summarize", () => {
         share: "notes",
         host: "host-a",
         path: "binary.bin",
-        reason: "not_text",
+        reason: "unreadable",
       },
       { share: "notes", host: "host-a", path: "nul.dat", reason: "not_text" },
       { share: "notes", host: "host-a", path: "latin.txt", reason: "not_text" },
       { share: "notes", host: "host-a", path: "blank.md", reason: "empty" },
-      { share: "notes", host: "host-a", path: "weird.md", reason: "not_text" },
+      {
+        share: "notes",
+        host: "host-a",
+        path: "weird.md",
+        reason: "unreadable",
+      },
     ]);
   });
 
@@ -1070,6 +1089,342 @@ describe("upstream failures", () => {
   });
 });
 
+describe("413 from the summarizer", () => {
+  test("is logged as a limits mismatch with counts only, and the person gets the generic message", async () => {
+    serveFile(
+      { type: "file", size: 1 },
+      { content: FILE_TEXT, total_lines: 1 },
+    );
+    summarizerReply = () => Response.json({}, { status: 413 });
+    const { result } = await summarize({
+      files: [{ share: "notes", path: "private/secret-path.md" }],
+    });
+    assert.equal(textOf(result), "Summaries are unavailable right now.");
+    const mismatch = logs
+      .map((l) => JSON.parse(l) as Record<string, unknown>)
+      .find((e) => e.event === "summarizer_limits_mismatch");
+    assert.equal(mismatch?.documents, 1);
+    assert.equal(mismatch?.bytes, FILE_TEXT.length);
+    assert.ok(!logs.join("").includes(FILE_TEXT));
+    assert.ok(!logs.join("").includes("secret-path"));
+  });
+});
+
+describe("a 401 on one share after the handshake and list_shares", () => {
+  const three = [
+    { share: "notes", path: "a.md" },
+    { share: "docs", path: "b.md" },
+    { share: "media", path: "c.md" },
+  ];
+  const cases = [
+    {
+      name: "files_search",
+      tool: "find_files",
+      args: { pattern: "*.md", by: "name" },
+    },
+    { name: "files_summarize", tool: "file_info", args: { files: three } },
+    { name: "files_summarize", tool: "read_file", args: { files: three } },
+  ] as const;
+
+  beforeEach(() => {
+    fake.on("find_files", (a) => ({
+      matches: [`${String(a.share)}.md`],
+      truncated: false,
+    }));
+    serveFile({ type: "file", size: 1 }, { content: "hello", total_lines: 1 });
+  });
+
+  /** Accounts says the connection is alive, and by the retry the upstream has stopped refusing. */
+  const recovers = (c: FakeCredentialSource) => {
+    c.reconnectAnswer = "active";
+    const original = c.markNeedsReconnect.bind(c);
+    c.markNeedsReconnect = (authorization, connector) => {
+      fake.failTools = [];
+      return original(authorization, connector);
+    };
+  };
+
+  for (const { name, tool, args } of cases) {
+    const call = async (options: Options) => {
+      fake.failTools = [{ tool, status: 401, share: "docs" }];
+      const { client, credentials } = await connect({
+        summarizer: true,
+        ...options,
+      });
+      return {
+        credentials,
+        result: await client.callTool({ name, arguments: args }),
+      };
+    };
+
+    test(`${name} (${tool}): a dead connection gives the reconnect message and no partial results`, async () => {
+      const { result, credentials } = await call({});
+      assert.equal(result.isError, true);
+      assert.equal(textOf(result), RECONNECT_MESSAGE);
+      assert.equal(credentials.reconnects.length, 1);
+      assert.equal(summarizerCalls.length, 0);
+    });
+
+    test(`${name} (${tool}): a live connection resolves again and runs the whole operation once more`, async () => {
+      const { result, credentials } = await call({ prepare: recovers });
+      assert.notEqual(result.isError, true);
+      if (name === "files_search")
+        assert.deepEqual(
+          searchBody(result).results.map((r) => r.share),
+          ["notes", "docs", "media"],
+        );
+      else
+        assert.deepEqual(
+          summarizeBody(result).documents.map((d) => d.share),
+          ["notes", "docs", "media"],
+        );
+      assert.equal(credentials.reconnects.length, 1);
+      assert.deepEqual(credentials.requests.at(-1)?.connectors, [
+        "constellation",
+      ]);
+      assert.equal(fake.wire.filter((c) => c.tool === "list_shares").length, 2);
+    });
+
+    test(`${name} (${tool}): a second 401 gives the reconnect message without asking accounts again`, async () => {
+      const { result, credentials } = await call({
+        prepare: (c) => {
+          c.reconnectAnswer = "active";
+        },
+      });
+      assert.equal(textOf(result), RECONNECT_MESSAGE);
+      assert.equal(credentials.reconnects.length, 1);
+      assert.equal(fake.wire.filter((c) => c.tool === "list_shares").length, 2);
+    });
+
+    test(`${name} (${tool}): accounts failing gives the generic message`, async () => {
+      const { result } = await call({
+        prepare: (c) => {
+          c.reconnectAnswer = "fail";
+        },
+      });
+      assert.equal(result.isError, true);
+      assert.equal(textOf(result), "Constellation is unavailable right now.");
+    });
+  }
+
+  test("a live connection that no longer resolves gives the generic message", async () => {
+    fake.failTools = [{ tool: "find_files", status: 401 }];
+    const { client } = await connect({
+      prepare: (c) => {
+        c.reconnectAnswer = "active";
+        const original = c.resolve.bind(c);
+        let first = true;
+        c.resolve = (authorization, connectors) => {
+          if (first) {
+            first = false;
+            return original(authorization, connectors);
+          }
+          return Promise.resolve({});
+        };
+      },
+    });
+    const result = await client.callTool({
+      name: "files_search",
+      arguments: { pattern: "*", by: "name" },
+    });
+    assert.equal(textOf(result), "Constellation is unavailable right now.");
+  });
+});
+
+describe("total budget", () => {
+  test("under 2 s left the summarizer isn't called and the person gets the unavailable message", async () => {
+    serveFile({ type: "file", size: 1 }, { content: "hello", total_lines: 1 });
+    const { result } = await summarize(
+      { files: [{ share: "notes", path: "a.md" }] },
+      { totalBudgetMs: 1_500 },
+    );
+    assert.equal(result.isError, true);
+    assert.equal(textOf(result), "Summaries are unavailable right now.");
+    assert.equal(summarizerCalls.length, 0);
+    assert.ok(logs.some((l) => l.includes('"status":"deadline"')));
+  });
+
+  test("an upstream call is held to what remains of the budget, not the full per-call timeout", async () => {
+    fake.on("find_files", async () => {
+      await delay(3_000);
+      return { matches: ["late.md"], truncated: false };
+    });
+    const started = performance.now();
+    const { result } = await search(
+      { pattern: "*", by: "name", shares: ["notes"] },
+      { totalBudgetMs: 500 },
+    );
+    assert.ok(performance.now() - started < 2_500);
+    assert.deepEqual(searchBody(result).skippedShares, [
+      { share: "notes", reason: "timeout" },
+    ]);
+  });
+});
+
+describe("reply size", () => {
+  test("files_search drops trailing results until the JSON fits 48 KiB, and says truncated", async () => {
+    fake.on("find_files", () => ({
+      matches: Array.from(
+        { length: 100 },
+        (_, i) => `${String(i).padStart(3, "0")}-${"p".repeat(900)}`,
+      ),
+      truncated: false,
+    }));
+    const { result } = await search(
+      { pattern: "*", by: "name", shares: ["notes"] },
+      { config: { filesMaxResults: 100 } },
+    );
+    const body = searchBody(result);
+    assert.ok(Buffer.byteLength(textOf(result)) <= REPLY_BUDGET_BYTES);
+    assert.ok(body.results.length > 0 && body.results.length < 100);
+    assert.equal(body.truncated, true);
+    assert.equal(body.seen, 100);
+    assert.ok(
+      body.results.every((r, i) =>
+        r.path.startsWith(String(i).padStart(3, "0")),
+      ),
+    );
+  });
+
+  test("files_summarize moves trailing documents into skipped as over_limit", async () => {
+    serveFile({ type: "file", size: 1 }, { content: "hello", total_lines: 1 });
+    summarizerReply = ({ body }) =>
+      Response.json({
+        summaries: body.documents.map((d) => ({
+          id: d.id,
+          summary: "s".repeat(2_000),
+        })),
+      });
+    const files = Array.from({ length: 30 }, (_, i) => ({
+      share: "notes",
+      path: `f${String(i).padStart(2, "0")}.md`,
+    }));
+    const { result } = await summarize(
+      { files },
+      { config: { filesMaxDocuments: 30 } },
+    );
+    const body = summarizeBody(result);
+    assert.ok(Buffer.byteLength(textOf(result)) <= REPLY_BUDGET_BYTES);
+    const kept = body.documents.length;
+    assert.ok(kept > 0 && kept < 30);
+    assert.deepEqual(
+      body.documents.map((d) => d.path),
+      files.slice(0, kept).map((f) => f.path),
+    );
+    assert.deepEqual(
+      body.skipped.map((s) => [s.path, s.reason]),
+      files.slice(kept).map((f) => [f.path, "over_limit"]),
+    );
+  });
+});
+
+describe("redirects", () => {
+  test("a 307 from the upstream is a failure and the target is never contacted", async () => {
+    let hits = 0;
+    const target = createServer((_req, res) => {
+      hits++;
+      res.end("{}");
+    });
+    await new Promise<void>((resolve) =>
+      target.listen(0, "127.0.0.1", resolve),
+    );
+    try {
+      fake.redirectTo = `http://127.0.0.1:${(target.address() as AddressInfo).port}/mcp`;
+      const { result } = await search({ pattern: "*", by: "name" });
+      assert.equal(result.isError, true);
+      assert.equal(textOf(result), "Constellation is unavailable right now.");
+      assert.equal(hits, 0);
+    } finally {
+      target.closeAllConnections();
+      await new Promise<void>((resolve) => target.close(() => resolve()));
+    }
+  });
+
+  test("ceilingFetch asks its base not to follow redirects", async () => {
+    let seen: RequestInit | undefined;
+    const base = ((_input: unknown, init?: RequestInit) => {
+      seen = init;
+      return Promise.resolve(new Response("ok"));
+    }) as typeof fetch;
+    await ceilingFetch(base, 100)("http://x.invalid", { method: "POST" });
+    assert.equal(seen?.redirect, "error");
+    assert.equal(seen?.method, "POST");
+  });
+});
+
+describe("truncated", () => {
+  const read = async (content: object, bytes = 16_384) => {
+    serveFile({ type: "file", size: 1 }, content);
+    await summarize(
+      { files: [{ share: "notes", path: "a.md" }] },
+      { config: { filesMaxDocumentBytes: bytes } },
+    );
+    return summarizerCalls.at(-1)?.body.documents[0]?.truncated;
+  };
+
+  test("Constellation's own truncated flag counts", async () => {
+    assert.equal(
+      await read({ content: "hello", total_lines: 1, truncated: true }),
+      true,
+    );
+  });
+
+  test("content as long as max_bytes counts, even when nothing was cut here", async () => {
+    assert.equal(await read({ content: "hello", total_lines: 1 }, 5), true);
+  });
+
+  test("shorter than max_bytes and no flag is not truncated", async () => {
+    assert.equal(await read({ content: "hell", total_lines: 1 }, 5), false);
+  });
+});
+
+describe("unreadable", () => {
+  test("a tool error from file_info is unreadable, not not_text", async () => {
+    fake.on("file_info", () => ({ error: "no such file" }));
+    const { result } = await summarize({
+      files: [{ share: "notes", path: "gone.md" }],
+    });
+    assert.deepEqual(summarizeBody(result).skipped, [
+      { share: "notes", host: "host-a", path: "gone.md", reason: "unreadable" },
+    ]);
+  });
+});
+
+describe("the allowlist, on the client itself", () => {
+  const open = (tools: string[]) =>
+    Constellation.open(
+      {
+        credential: {
+          accessToken: ACCESS_TOKEN,
+          upstreamUrl: fake.url,
+          tools,
+        },
+        maxResponseBytes: 1_000_000,
+      },
+      2_000,
+    );
+
+  test("a tool outside the list, write_file or a read_file nobody allowed, fails and never goes on the wire", async () => {
+    const up = await open(["list_shares"]);
+    try {
+      for (const tool of ["write_file", "read_file", "list_directory"])
+        await assert.rejects(
+          up.call(tool, { share: "notes", relative_path: "a.md" }, 1_000),
+          (e) => e instanceof UpstreamFailure,
+          tool,
+        );
+      fake.on("list_shares", () => ({ shares: [] }));
+      assert.deepEqual(await up.call("list_shares", {}, 1_000), { shares: [] });
+    } finally {
+      await up.close();
+    }
+    assert.deepEqual(
+      fake.wire.map((c) => c.tool),
+      ["list_shares"],
+    );
+  });
+});
+
 describe("logs", () => {
   test("carry connector, operation, status, ms and counts; never patterns, paths, file text, summaries or tokens", async () => {
     fake.on("grep_files", () => ({
@@ -1156,29 +1511,63 @@ describe("response ceiling", () => {
     assert.equal(responseCeiling(100_000), 4 * 100_000 + 64 * 1024);
   });
 
-  test("a declared length over the ceiling is refused before reading", async () => {
-    const base = (() =>
-      Promise.resolve(
-        new Response("tiny", { headers: { "content-length": "999" } }),
-      )) as typeof fetch;
-    await assert.rejects(ceilingFetch(base, 100)("http://x.invalid"));
-  });
-
-  test("a stream that passes the ceiling errors mid-body", async () => {
+  test("a declared length over the ceiling is refused before reading, and the body is cancelled", async () => {
+    let cancelled = false;
     const base = (() =>
       Promise.resolve(
         new Response(
           new ReadableStream({
-            start(controller) {
-              controller.enqueue(new Uint8Array(60));
-              controller.enqueue(new Uint8Array(60));
-              controller.close();
+            cancel() {
+              cancelled = true;
             },
           }),
+          { headers: { "content-length": "999" } },
         ),
       )) as typeof fetch;
+    await assert.rejects(
+      ceilingFetch(base, 100)("http://x.invalid"),
+      (e) => e instanceof ResponseTooLarge,
+    );
+    assert.equal(cancelled, true);
+  });
+
+  const stream = (chunk: number, chunks: number, onCancel: () => void) =>
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (chunks-- > 0) controller.enqueue(new Uint8Array(chunk));
+        else controller.close();
+      },
+      cancel: onCancel,
+    });
+
+  test("exactly the ceiling passes, one byte more fails with ResponseTooLarge", async () => {
+    const respond = (bytes: number) =>
+      (() =>
+        Promise.resolve(
+          new Response(stream(bytes, 1, () => undefined)),
+        )) as typeof fetch;
+    const ok = await ceilingFetch(respond(100), 100)("http://x.invalid");
+    assert.equal((await ok.arrayBuffer()).byteLength, 100);
+    const over = await ceilingFetch(respond(101), 100)("http://x.invalid");
+    await assert.rejects(
+      over.arrayBuffer(),
+      (e) => e instanceof ResponseTooLarge,
+    );
+  });
+
+  test("the source stream is cancelled once the ceiling is passed", async () => {
+    let cancelled = false;
+    const base = (() =>
+      Promise.resolve(
+        new Response(stream(60, 1_000, () => (cancelled = true))),
+      )) as typeof fetch;
     const response = await ceilingFetch(base, 100)("http://x.invalid");
-    await assert.rejects(response.arrayBuffer());
+    await assert.rejects(
+      response.arrayBuffer(),
+      (e) => e instanceof ResponseTooLarge,
+    );
+    await delay(20);
+    assert.equal(cancelled, true);
   });
 
   test("a body within the ceiling passes through whole, with its status and headers", async () => {
