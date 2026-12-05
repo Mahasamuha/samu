@@ -192,7 +192,10 @@ networks:
   tools: {}
   control: {}
   resolve: {}
-  summarize-llm: {}
+  # No outbound access of its own: the summarizer needs only the filter here. Its remaining egress is via `resolve`, which
+  # accounts needs for its own outbound calls; the filter reaches Bifrost over `llm`.
+  summarize-llm:
+    internal: true
   # No outbound access: Postgres never needs it.
   db:
     internal: true

@@ -25,13 +25,27 @@ export interface Config {
   maxOutputTokens: number;
 }
 
+const MIN_SERVICE_TOKEN_LENGTH = 32;
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const accountsSummarizerToken = required(env, "ACCOUNTS_SUMMARIZER_TOKEN");
+  const mcpToken = required(env, "SUMMARIZER_MCP_TOKEN");
+  // The two tokens guard different doors (accounts' virtual-key route, and this service's /summarize); one value
+  // for both would let a holder of either use the other.
+  if (mcpToken.length < MIN_SERVICE_TOKEN_LENGTH)
+    throw new ConfigError(
+      `SUMMARIZER_MCP_TOKEN must be at least ${MIN_SERVICE_TOKEN_LENGTH} characters`,
+    );
+  if (mcpToken === accountsSummarizerToken)
+    throw new ConfigError(
+      "SUMMARIZER_MCP_TOKEN and ACCOUNTS_SUMMARIZER_TOKEN must differ",
+    );
   return {
     version: env.SAMU_VERSION || "dev",
     port: integer(env, "PORT", 8080),
     accountsUrl: trimTrailingSlash(url(env, "ACCOUNTS_URL")),
-    accountsSummarizerToken: required(env, "ACCOUNTS_SUMMARIZER_TOKEN"),
-    mcpToken: required(env, "SUMMARIZER_MCP_TOKEN"),
+    accountsSummarizerToken,
+    mcpToken,
     upstreamUrl: trimTrailingSlash(url(env, "UPSTREAM_URL")),
     model: required(env, "SUMMARIZER_MODEL"),
     maxDocuments: positive(env, "SUMMARIZER_MAX_DOCUMENTS", 5),

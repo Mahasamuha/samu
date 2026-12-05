@@ -92,7 +92,7 @@ jobs:
             smoke_env: >-
               -e ACCOUNTS_URL=http://127.0.0.1:9
               -e ACCOUNTS_SUMMARIZER_TOKEN=smoke
-              -e SUMMARIZER_MCP_TOKEN=smoke
+              -e SUMMARIZER_MCP_TOKEN=smoke-smoke-smoke-smoke-smoke-smoke-mcp
               -e UPSTREAM_URL=http://127.0.0.1:9
               -e SUMMARIZER_MODEL=smoke
           - name: accounts

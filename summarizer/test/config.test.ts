@@ -5,7 +5,7 @@ import { loadConfig } from "../src/config.js";
 const ENV = {
   ACCOUNTS_URL: "http://accounts.invalid/",
   ACCOUNTS_SUMMARIZER_TOKEN: "a",
-  SUMMARIZER_MCP_TOKEN: "m",
+  SUMMARIZER_MCP_TOKEN: "m".repeat(32),
   UPSTREAM_URL: "http://filter.invalid:8080/",
   SUMMARIZER_MODEL: "model-x",
 };
@@ -27,6 +27,26 @@ test("each required variable is required", () => {
     delete env[name];
     assert.throws(() => loadConfig(env), new RegExp(`${name} is required`));
   }
+});
+
+test("the MCP token must be at least 32 characters and differ from the accounts token", () => {
+  assert.throws(
+    () => loadConfig({ ...ENV, SUMMARIZER_MCP_TOKEN: "m".repeat(31) }),
+    /SUMMARIZER_MCP_TOKEN must be at least 32/,
+  );
+  const same = "s".repeat(32);
+  assert.throws(
+    () =>
+      loadConfig({
+        ...ENV,
+        ACCOUNTS_SUMMARIZER_TOKEN: same,
+        SUMMARIZER_MCP_TOKEN: same,
+      }),
+    (e) =>
+      e instanceof Error &&
+      /must differ/.test(e.message) &&
+      !e.message.includes(same),
+  );
 });
 
 test("limits are overridable and must be positive integers", () => {
