@@ -33,7 +33,7 @@ export interface Deps {
   verifier: {
     verify(authorization: string | undefined): Promise<Identity>;
   };
-  /** Verifies the internal token on the MCP caller's routes (docs/phase4-api.md §3.3). */
+  /** Verifies the internal token on the MCP and summarizer callers' routes (docs/phase4-api.md §3.3). */
   internalVerifier: {
     verify(authorization: string | undefined): Promise<Identity>;
   };

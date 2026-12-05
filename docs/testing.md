@@ -2,17 +2,17 @@
 
 CI (`.github/workflows/checks.yml`) runs all of these on every push and pull request; `images.yml` runs it first.
 
-**server-kit/, gateway/, mcp/ and accounts/** — `node:test` with `node:assert/strict`, no extra dependency. Tests live in `<unit>/test/*.test.ts`
+**server-kit/, gateway/, mcp/, summarizer/ and accounts/** — `node:test` with `node:assert/strict`, no extra dependency. Tests live in `<unit>/test/*.test.ts`
 and import from `../src/*.js`. `tsc -p test` (config in `test/tsconfig.json`) compiles `src` and `test` into the gitignored `build-test/`
 (Node's type stripping can't handle this code), then `node --test` runs the compiled files.
 
 ```
-cd gateway   # or server-kit, mcp, accounts
+cd gateway   # or server-kit, mcp, summarizer, accounts
 pnpm test        # compile and run
 pnpm typecheck   # production and test code
 ```
 
-`server-kit/` is the code the three server units share (`@samu/server-kit`: token verifier, OIDC discovery, `HttpError`,
+`server-kit/` is the code the four server units share (`@samu/server-kit`: token verifier, OIDC discovery, `HttpError`,
 config readers, HTTP helpers, route matcher). Its tests cover that code; the units' tests cover what they add. The units
 depend on it as `"@samu/server-kit": "link:../server-kit"` and read its compiled `dist/`, so **build it before typechecking, linting or
 testing a unit** (and again after changing it):
@@ -59,12 +59,12 @@ cd app
 ./gradlew ktlintFormat    # auto-fix; run it twice, some rules only settle on the second pass
 ```
 
-**server-kit/, gateway/, mcp/ and accounts/** — one `.oxlintrc.json`, `.prettierrc.json` and `.prettierignore` at the repo root
+**server-kit/, gateway/, mcp/, summarizer/ and accounts/** — one `.oxlintrc.json`, `.prettierrc.json` and `.prettierignore` at the repo root
 serve all of them: Prettier finds the config by walking up, and the scripts pass `-c ../.oxlintrc.json` and
 `--ignore-path ../.prettierignore`.
 
 ```
-cd gateway   # or server-kit, mcp, accounts
+cd gateway   # or server-kit, mcp, summarizer, accounts
 pnpm format:check   # prettier --check
 pnpm format         # prettier --write
 pnpm lint           # oxlint --type-aware src test

@@ -190,7 +190,7 @@ Served with `cache-control: public, max-age=3600`.
 
 ## 3. Internal routes (accounts)
 
-Accounts listens only on private networks (`control`, `resolve`, `llm`, `db`; topology in `docs/phase4-implementation.md`). Every request carries `x-samu-service-token`, compared in constant time against `ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN` or, when set, `ACCOUNTS_SUMMARIZER_TOKEN`. Unset, the summarizer caller doesn't exist: its routes answer 404 to everyone, and accounts logs once at startup whether it is enabled. Each token is allowed only its own routes below; anything else is 404, the same as an unknown route.
+Accounts listens only on private networks (`control`, `resolve`, `summarizer-accounts`, `llm`, `db`; topology in `docs/phase4-implementation.md`). Every request carries `x-samu-service-token`, compared in constant time against `ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN` or, when set, `ACCOUNTS_SUMMARIZER_TOKEN`. Unset, the summarizer caller doesn't exist: its routes answer 404 to everyone, and accounts logs once at startup whether it is enabled. Each token is allowed only its own routes below; anything else is 404, the same as an unknown route.
 
 Every gateway-caller route also requires the user's bearer token, verified with the same checks as the gateway (signature against the issuer's JWKS, `iss`, `aud` exact, `exp`). The verified `sub` is the principal; accounts upserts the principal row on every such request (§8). Failure: 401 `unauthorized`.
 
@@ -276,14 +276,14 @@ Accounts mints the internal token the MCP service uses; the gateway only obtains
 
 - On each `/mcp` request the gateway calls `POST /internal/token-exchange` with the phone's token (verified by accounts like any user token). It caches the result per subject until 45 s before `expiresAt` (10 s until 2026-12-05), so most requests need no call and the MCP service always receives a token with at least 45 s left: enough for an upstream fetch followed by a summarizer call (§3a). Accounts unreachable: 503 `accounts_unavailable`.
 - The token: header `alg: EdDSA` (Ed25519), `kid`; claims `iss: "samu-accounts"`, `aud: "samu-internal"`, `sub` (the verified user subject), `iat`, `exp` = `iat` + 60 s, `jti` (random).
-- Verifiers (accounts on the MCP caller's routes, and MCP) require: known `kid`; now within that key's window; `exp` ≤ the key's `expiresAt`; exact `iss` and `aud`; `alg` EdDSA only; 30 s clock tolerance as for user tokens.
+- Verifiers (accounts on the MCP and summarizer callers' routes, MCP, and the summarizer) require: known `kid`; now within that key's window; `exp` ≤ the key's `expiresAt`; exact `iss` and `aud`; `alg` EdDSA only; 30 s clock tolerance as for user tokens.
 - What each compromise gets: a gateway can obtain tokens only for people whose real tokens pass through it, as it already sees those tokens; an MCP container gets 60 s tokens that neither the public gateway nor accounts' gateway-caller routes accept.
 
 Signing keys:
 
 - Accounts generates an Ed25519 key pair in memory at startup and every 7 days; each key is valid 9 days from creation (`NotBefore` = creation, `ExpiresAt` = +9 d). The private key is never written to disk, logged or sent. Signing uses the newest key.
 - Accounts stores each public half in `SigningKeys` (§8) when it creates it, so keys from before a restart still verify until they expire. Expired rows are deleted by the hourly cleanup.
-- `GET /internal/signing-keys` (MCP token; no user or internal token): `{ "keys": [JWK with kid, plus notBefore and expiresAt as ISO 8601 strings] }` for keys whose window includes now. MCP caches it for 5 minutes and refetches once on an unknown `kid`.
+- `GET /internal/signing-keys` (MCP or summarizer token; no user or internal token): `{ "keys": [JWK with kid, plus notBefore and expiresAt as ISO 8601 strings] }` for keys whose window includes now. MCP caches it for 5 minutes and refetches once on an unknown `kid`.
 - A restart creates a new key; earlier keys stay valid until they expire, which matters only for tokens minted in the last minute.
 
 ### 3.4 Summarizer token
@@ -301,7 +301,7 @@ Same resolution as `GET /internal/virtual-key` (§4): the person's own VK, creat
 
 Summarization is optional (2026-12-05). Without the summarizer (`SUMMARIZER_URL` unset on the MCP service and `ACCOUNTS_SUMMARIZER_TOKEN` unset on accounts), `files_summarize` isn't registered; `files_search` still works, and the model gets share-and-path links (file names) only, never file text.
 
-Turns file content into short summaries for the MCP service, so the assistant's model sees summaries and links, never whole files (`docs/phase4-plan.md` §2, 2026-12-05). Private: on `resolve` with the MCP service and accounts (only the MCP service holds `SUMMARIZER_MCP_TOKEN`), and on its own `summarize-llm` network with `bifrost-filter`, so it reaches Bifrost only through the filter and doesn't share a network with the gateway.
+Turns file content into short summaries for the MCP service, so the assistant's model sees summaries and links, never whole files (`docs/phase4-plan.md` §2, 2026-12-05). Private, on three internal networks with one peer each: `summarize` with the MCP service (only the MCP service holds `SUMMARIZER_MCP_TOKEN`), `summarizer-accounts` with accounts, and `summarize-llm` with `bifrost-filter`, so it reaches Bifrost only through the filter and has no outbound access. It is deliberately not on `resolve`: the MCP service accepts any valid internal token, so a summarizer that could reach it could replay the token it receives.
 
 `POST /summarize`, with `x-samu-service-token` (must equal `SUMMARIZER_MCP_TOKEN`) and `authorization: Bearer <internal token>`. The summarizer verifies the token as the MCP service does (§3.3), then looks up the person's VK (§3.4; 60 s cache per subject, dropped on a Bifrost 401/403).
 
@@ -537,6 +537,6 @@ Placeholders go in `deploy/*.env.example`; real values stay in `deploy/local/`.
 
 **MCP** (added): `ACCOUNTS_URL`, `ACCOUNTS_MCP_TOKEN`. No identity-provider settings: MCP verifies only internal tokens. Removed after the WP-3 import is verified: `BRAVE_API_KEY`, `PIRATE_WEATHER_API_KEY`, `PLEX_*`. Added with the files tools (§5): `SUMMARIZER_URL` (optional; unset, `files_summarize` isn't offered), `SUMMARIZER_MCP_TOKEN`, `FILES_MAX_RESULTS` (default 20), `FILES_MAX_DOCUMENTS` (default 5), `FILES_MAX_DOCUMENT_BYTES` (default 16384). The defaults are starting guesses, to tune on the device.
 
-**Summarizer** (§3a, optional to deploy): `PORT`, `ACCOUNTS_URL`, `ACCOUNTS_SUMMARIZER_TOKEN`, `SUMMARIZER_MCP_TOKEN`, `UPSTREAM_URL` (the filter proxy), `SUMMARIZER_MODEL`, `SUMMARIZER_MAX_DOCUMENTS` (default 5), `SUMMARIZER_MAX_INPUT_BYTES` (default 98304), `SUMMARIZER_MAX_OUTPUT_TOKENS` (default 600). Its document and byte limits are set at or above the MCP service's.
+**Summarizer** (§3a, optional to deploy): `PORT`, `ACCOUNTS_URL`, `ACCOUNTS_SUMMARIZER_TOKEN`, `SUMMARIZER_MCP_TOKEN`, `UPSTREAM_URL` (the filter proxy), `SUMMARIZER_MODEL`, `SUMMARIZER_MAX_DOCUMENTS` (default 5), `SUMMARIZER_MAX_INPUT_BYTES` (default 98304), `SUMMARIZER_MAX_OUTPUT_TOKENS` (default 600). Its document and byte limits are set at or above the MCP service's. `SUMMARIZER_MCP_TOKEN` must be at least 32 characters and differ from `ACCOUNTS_SUMMARIZER_TOKEN`; the summarizer refuses to start otherwise.
 
 **Accounts** (added with the summarizer): `ACCOUNTS_SUMMARIZER_TOKEN` (optional; at least 32 characters and different from the other two when set).

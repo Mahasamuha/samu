@@ -106,7 +106,7 @@ Phone ── HTTPS + bearer ──▶ Reverse proxy ──▶ Auth gateway
 - On the `llm` network as well, for Bifrost's admin API (provisioning virtual keys and provider keys). It is not internet-facing directly, which is why this is acceptable here and not in the gateway.
 - Owns the connector catalog (§5).
 - Internal API for the MCP service: `POST /internal/resolve` returns, for the principal and the connectors that request needs, the secret or a fresh access token, plus for OAuth connectors the upstream URL, tool allowlist, confirmation templates and capability text. The MCP service caches nothing past the request except upstream tool definitions (never tokens).
-- Network topology: accounts sits on `control` (with the gateway), `resolve` (with MCP), `llm` (Bifrost admin) and `db` (Postgres). MCP never reaches Bifrost or the database (`docs/phase4-implementation.md`).
+- Network topology: accounts sits on `control` (with the gateway), `resolve` (with MCP), `summarizer-accounts` (with the optional summarizer), `llm` (Bifrost admin) and `db` (Postgres). MCP never reaches Bifrost or the database (`docs/phase4-implementation.md`).
 - Token refresh: serialized per connection (row lock or advisory lock), because refresh tokens rotate and a race loses the connection.
 
 ### Encryption at rest
@@ -127,11 +127,11 @@ Phone ── HTTPS + bearer ──▶ Reverse proxy ──▶ Auth gateway
 
 ### Summarizer service (new, 2026-12-05)
 
-- Optional: Without the summarizer (`SUMMARIZER_URL` unset on the MCP service and `ACCOUNTS_SUMMARIZER_TOKEN` unset on accounts), `files_summarize` isn't registered; `files_search` still works, and the model gets share-and-path links (file names) only, never file text. Enabling it is configuration only: the summarizer container, its three tokens, and `SUMMARIZER_MODEL` in accounts' `ALLOWED_MODELS`.
+- Optional: Without the summarizer (`SUMMARIZER_URL` unset on the MCP service and `ACCOUNTS_SUMMARIZER_TOKEN` unset on accounts), `files_summarize` isn't registered; `files_search` still works, and the model gets share-and-path links (file names) only, never file text. Enabling it is configuration only: the summarizer container, its two tokens, and `SUMMARIZER_MODEL` in accounts' `ALLOWED_MODELS`.
 - TypeScript on Node like the others; stateless, no database. Contract: `docs/phase4-api.md` §3a.
 - Called only by the MCP service (its own service token plus the internal token). Verifies the internal token itself, gets the person's virtual key from accounts (`GET /internal/summarizer/virtual-key`, its own caller token, 60 s cache), and calls Bifrost's `POST /v1/responses` through `bifrost-filter`.
 - One call per request: a fixed prompt in code, documents passed as data, a document count, an input byte ceiling and an output token cap of its own.
-- Networks: `resolve` (MCP service, accounts) and its own `summarize-llm` with the filter. Not on the gateway's networks, never on `llm`.
+- Networks: three internal ones with one peer each: `summarize` (MCP service), `summarizer-accounts` (accounts) and `summarize-llm` (the filter). Not on `resolve`: the MCP service accepts any valid internal token, so a summarizer that could reach it could replay the token it receives. Not on the gateway's networks, never on `llm`, no outbound access.
 - The gateway hands the MCP service internal tokens with at least 45 s left (was 10 s), so an upstream fetch followed by a summary fits in one token.
 
 ### Bifrost
