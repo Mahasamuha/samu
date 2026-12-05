@@ -1,6 +1,6 @@
 # Phase 4 — Principals, credentials, and connectors (plan)
 
-Status: started 2026-11-30. WP-K (kickoff docs), WP-1 (accounts scaffold), WP-2 (per-person virtual keys), V1 and V2 are done; WP-3, WP-4 and WP-5 are built (WP-3 after a review-fix round: hardening, a Bifrost filter proxy, a shared server package); WP-6 and WP-8 are deployed (2026-12-04). 2026-12-05: Constellation becomes find-and-summarize (§2), with a summarizer service (WP-S) ahead of WP-7. Planned 2026-10-31; revised at kickoff with the review in `docs/phase4-implementation.md`. Builds on phase 3.5 (`docs/phase3.5-plan.md`, done). Work packages: `docs/phase4-implementation.md`. Routes, payloads, errors and schema: `docs/phase4-api.md`, which wins over this file on details.
+Status: started 2026-11-30. WP-K (kickoff docs), WP-1 (accounts scaffold), WP-2 (per-person virtual keys), V1 and V2 are done; WP-3, WP-4 and WP-5 are built (WP-3 after a review-fix round: hardening, a Bifrost filter proxy, a shared server package); WP-6 and WP-8 are deployed (2026-12-04). 2026-12-05: Constellation becomes find-and-summarize (§2), with a summarizer service (WP-S) ahead of WP-7; WP-S and WP-7 (the files tools and the Constellation client) are built, not yet deployed. Planned 2026-10-31; revised at kickoff with the review in `docs/phase4-implementation.md`. Builds on phase 3.5 (`docs/phase3.5-plan.md`, done). Work packages: `docs/phase4-implementation.md`. Routes, payloads, errors and schema: `docs/phase4-api.md`, which wins over this file on details.
 
 ## 1. Goal
 
@@ -127,7 +127,7 @@ Phone ── HTTPS + bearer ──▶ Reverse proxy ──▶ Auth gateway
 
 ### Summarizer service (new, 2026-12-05)
 
-- Optional: Without the summarizer (`SUMMARIZER_URL` unset on the MCP service and `ACCOUNTS_SUMMARIZER_TOKEN` unset on accounts), `files_summarize` isn't registered; `files_search` still works, and the model gets share-and-path links (file names) only, never file text. Enabling it is configuration only: the summarizer container, its two tokens, and `SUMMARIZER_MODEL` in accounts' `ALLOWED_MODELS`.
+- Optional: Without the summarizer (`SUMMARIZER_URL` unset on the MCP service and `ACCOUNTS_SUMMARIZER_TOKEN` unset on accounts), `files_summarize` isn't registered; `files_search` still works, and the model gets share-and-path links only. File text never reaches the assistant's model: only summaries do, and only when the summarizer is on. Enabling it is configuration only: the summarizer container, its two tokens, and `SUMMARIZER_MODEL` in accounts' `ALLOWED_MODELS`.
 - TypeScript on Node like the others; stateless, no database. Contract: `docs/phase4-api.md` §3a.
 - Called only by the MCP service (its own service token plus the internal token). Verifies the internal token itself, gets the person's virtual key from accounts (`GET /internal/summarizer/virtual-key`, its own caller token, 60 s cache), and calls Bifrost's `POST /v1/responses` through `bifrost-filter`.
 - One call per request: a fixed prompt in code, documents passed as data, a document count, an input byte ceiling and an output token cap of its own.
