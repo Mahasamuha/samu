@@ -189,6 +189,28 @@ describe("summarizer server", () => {
     assert.equal(res.status, 200);
   });
 
+  test("a request at every limit with escape-heavy fields is accepted", async () => {
+    // A control character is six bytes of JSON each (\u0001), the worst case the body cap allows for.
+    model.reply = () =>
+      Response.json(modelReply(summariesJson(["1", "2", "3"])));
+    const control = "\u0001";
+    const idOf = (last: string) => control.repeat(63) + last;
+    const ids = [idOf("1"), idOf("2"), idOf("3")];
+    model.reply = () => Response.json(modelReply(summariesJson(ids)));
+    const body = JSON.stringify({
+      question: control.repeat(500),
+      documents: ids.map((id, i) => ({
+        id,
+        label: control.repeat(512),
+        text: control.repeat(i === 0 ? 334 : 333),
+        truncated: false,
+      })),
+    });
+    assert.ok(body.length > 6 * (1000 + 500), "escaped body is large");
+    const res = await post(body);
+    assert.equal(res.status, 200);
+  });
+
   test("a body far over the limit is 413 without being read", async () => {
     const res = await post({
       documents: [doc("1", "x".repeat(100_000 * 6))],
@@ -209,6 +231,8 @@ describe("summarizer server", () => {
       { documents: [{ ...doc("1"), id: "" }] },
       { documents: [doc("1"), doc("1")] },
       { documents: [null] },
+      { documents: [doc("1", "")] },
+      { documents: [doc("1", " \n\t ")] },
     ];
     for (const body of bad) {
       const res = await post(body);
@@ -216,6 +240,8 @@ describe("summarizer server", () => {
       assert.equal(await reasonOf(res), "invalid_body");
     }
     assert.deepEqual(model.calls, []);
+    assert.deepEqual(verifier.calls, []);
+    assert.deepEqual(keys.gets, []);
   });
 
   test("no_model_access passes through as 403 and the model is never called", async () => {

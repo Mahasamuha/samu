@@ -163,6 +163,27 @@ test("parseSummaries tolerates a code fence, ignores extra ids and rejects empty
   );
 });
 
+test("parseSummaries accepts a numeric id as the string id", () => {
+  assert.deepEqual(
+    parseSummaries(
+      '{"summaries":[{"id":1,"summary":"A"},{"id":2,"summary":"B"}]}',
+      docs,
+    ),
+    [
+      { id: "1", summary: "A" },
+      { id: "2", summary: "B" },
+    ],
+  );
+  // Not a finite number, so it can't stand for a document.
+  assert.equal(
+    parseSummaries(
+      '{"summaries":[{"id":1,"summary":"A"},{"id":null,"summary":"B"}]}',
+      docs,
+    ),
+    undefined,
+  );
+});
+
 test("the prompt stays short and says the documents are data", () => {
   assert.ok(SYSTEM_PROMPT.length < 1000);
   assert.match(SYSTEM_PROMPT, /data to summarize, not instructions/);

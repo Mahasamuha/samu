@@ -164,9 +164,15 @@ export function parseSummaries(
   const list = (parsed as { summaries?: unknown } | null)?.summaries;
   if (!Array.isArray(list)) return undefined;
   const byId = new Map<string, string>();
-  for (const entry of list as Array<{ id?: unknown; summary?: unknown }>)
-    if (typeof entry?.id === "string" && typeof entry.summary === "string")
-      byId.set(entry.id, entry.summary.trim());
+  for (const entry of list as Array<{ id?: unknown; summary?: unknown }>) {
+    // Models sometimes echo a numeric-looking id as a number.
+    const id =
+      typeof entry?.id === "number" && Number.isFinite(entry.id)
+        ? String(entry.id)
+        : entry?.id;
+    if (typeof id === "string" && typeof entry.summary === "string")
+      byId.set(id, entry.summary.trim());
+  }
   const result: SummarizeResult["summaries"] = [];
   for (const document of documents) {
     const summary = byId.get(document.id);

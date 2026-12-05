@@ -10,26 +10,26 @@ import {
   sendError,
   sendJson,
   SERVICE_TOKEN_HEADER,
+  tokenMatches,
   type Identity,
+  type VirtualKeyCache,
 } from "@samu/server-kit";
-import { requireServiceToken } from "./auth.js";
 import type { Config } from "./config.js";
 import {
   KeyRejectedError,
   summarize,
   type SummarizeInput,
 } from "./summarize.js";
-import type { VirtualKeySource } from "./virtualKey.js";
 
 /** Longest question, in characters (docs/phase4-api.md §3a). */
 export const MAX_QUESTION_CHARS = 500;
-const MAX_ID_CHARS = 64;
-const MAX_LABEL_CHARS = 512;
+export const MAX_ID_CHARS = 64;
+export const MAX_LABEL_CHARS = 512;
 
 export interface ServerDeps {
   /** Verifies the internal token on every request (docs/phase4-api.md §3.3). */
   verifier: { verify(authorization: string | undefined): Promise<Identity> };
-  virtualKeys: VirtualKeySource;
+  virtualKeys: Pick<VirtualKeyCache, "get" | "drop">;
   fetchFn?: typeof fetch;
 }
 
@@ -38,8 +38,15 @@ export function createHandler(
   config: Config,
   deps: ServerDeps,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
-  // Worst case JSON escaping turns one byte of text into six; the byte limit proper is checked on the parsed text.
-  const maxBodyBytes = config.maxInputBytes * 6 + 64 * 1024;
+  // What a valid request can hold: the text, plus each document's id and label, plus the question. JSON escaping
+  // turns one byte into at most six (`\u00XX` for a control character), so every field gets that room; the byte
+  // limit proper is checked on the parsed text. 64 KiB covers the JSON structure itself.
+  const maxBodyBytes =
+    6 *
+      (config.maxInputBytes +
+        config.maxDocuments * (MAX_ID_CHARS + MAX_LABEL_CHARS) +
+        MAX_QUESTION_CHARS) +
+    64 * 1024;
 
   // Routes: GET /healthz and POST /summarize. Reached only by the MCP service, on a private network.
   return async (req, res) => {
@@ -50,7 +57,8 @@ export function createHandler(
       if (req.method !== "POST" || pathname !== "/summarize")
         return sendError(res, new HttpError(404, "Not found"));
 
-      requireServiceToken(header(req, SERVICE_TOKEN_HEADER), config.mcpToken);
+      if (!tokenMatches(header(req, SERVICE_TOKEN_HEADER), config.mcpToken))
+        throw new HttpError(401, "Invalid service token");
 
       // Limits come before the internal token check and everything after it, so an oversized request costs no
       // accounts or Bifrost call. The service token has already shown the caller is the MCP service.
@@ -139,11 +147,12 @@ function parseInput(body: unknown, config: Config): SummarizeInput {
       typeof label !== "string" ||
       typeof text !== "string" ||
       typeof truncated !== "boolean" ||
+      text.trim() === "" ||
       id === "" ||
       ids.has(id)
     )
       throw invalid(
-        "each document needs a unique id, label, text and truncated",
+        "each document needs a unique id, label, non-empty text and truncated",
       );
     if (id.length > MAX_ID_CHARS || label.length > MAX_LABEL_CHARS)
       throw tooLarge();
