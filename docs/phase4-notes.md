@@ -185,3 +185,18 @@ v0.8.2 on the home server and on the Pixel 8 from Play internal testing, the fir
 - **Connect works end to end on the home server.** Constellation connected from the Play build, and every connector on the connections screen was checked by the user. This settles the open V3 item: Asterism fetched the client-metadata document from the gateway over the public path. Still unobserved: whether refresh tokens rotate.
 - **First release build crashed on launch.** R8, optimizing the `kotlin.**` scope, moved a Kotlin collections facade part out of `kotlin.collections` away from its package-private superclass (`IllegalAccessError` in `androidx.startup`). Fixed with `-keeppackagenames` in `app/proguard-rules.pro`; `docs/testing.md` now has a release launch check on the API 37 emulator. Sign-in, Connect and a voice session work in 0.8.2.
 - **Before WP-7 the model doesn't know Constellation.** Asked about Constellation, Samu answered about the company's stock: with no Constellation tools or capability in the session, the name means nothing else to it. Expected to go away with WP-7's `files` capability; if not, a line in the files skill.
+
+## WP-S and WP-7 on the home server, Pixel 8 (2026-12-05)
+
+- **Summaries need `SUMMARIZER_URL` in `mcp.env`.** At first the shopping list couldn't be summarized: `files_summarize` wasn't offered because step 3 of "Enabling the summarizer" (`deploy/README.md`) was missed. With it set and the MCP container recreated, summaries work. A new phone session is needed, since the tool list is fetched per session.
+- **Device checks passed:**
+  - Connections screen shows Constellation connected.
+  - A name search across every share in one call returns share and path.
+  - A content search returns files only, no lines.
+  - A text file is summarized.
+  - A call right after a files answer asks first (outside content).
+  - An unknown share is reported rather than failing.
+  - A PNG is found and reported as not summarizable (`not_text`). There are no PDFs on any share to test with.
+- **"Constellation" was taken as a share name.** "Are there any PDF files in Constellation" sent `constellation` as a share, which was skipped as unknown. Backlog: name the service in the descriptions and return the person's real share names when a named one is unknown (plan §"Files tools: 'Constellation' taken as a share name").
+- **Name search is case-sensitive.** "storelogo" doesn't find `StoreLogo.png`: Constellation matches the whole name, case-sensitively (RE2, no flag). Backlog: case-insensitive substring search from Samu with `(?i)` regex (plan §"Files tools: case-insensitive search").
+- **Revoking Samu in Asterism kills the refresh token.** After revocation the files tools disappeared from the session: the model no longer knew it could search files, rather than saying the connection needs reconnecting. The connections screen then offered Reconnect, so accounts' refresh at resolve was refused and it marked the connection `needs_reconnect` and dropped it from resolve, and the MCP service registers no files tools without a credential (as designed, phase4-plan §6 "Session"). The spoken reconnect message (§6) is reached only when a token dies mid-use, not when it was already dead at session start.
