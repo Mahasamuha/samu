@@ -8,3 +8,4 @@ export * from "./oauthClient.js";
 export * from "./oidc.js";
 export * from "./routes.js";
 export * from "./verifier.js";
+export * from "./virtualKey.js";

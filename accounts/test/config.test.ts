@@ -181,6 +181,15 @@ describe("loadConfig", () => {
       },
       /must differ/,
     );
+    // The message names only the tokens that are set, never a value.
+    rejects(
+      {
+        ACCOUNTS_GATEWAY_TOKEN: "s".repeat(32),
+        ACCOUNTS_MCP_TOKEN: "s".repeat(32),
+        ACCOUNTS_SUMMARIZER_TOKEN: undefined,
+      },
+      /^ACCOUNTS_GATEWAY_TOKEN and ACCOUNTS_MCP_TOKEN must differ$/,
+    );
     rejects(
       {
         ACCOUNTS_GATEWAY_TOKEN: "s".repeat(32),

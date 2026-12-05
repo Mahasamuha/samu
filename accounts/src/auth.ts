@@ -1,14 +1,16 @@
-import { timingSafeEqual } from "node:crypto";
-import { HttpError } from "@samu/server-kit";
+import { HttpError, tokenMatches } from "@samu/server-kit";
 import type { Config } from "./config.js";
 
-export type Caller = "gateway" | "mcp" | "summarizer";
+/** Callers in the order their tokens are compared. */
+export const CALLERS = ["gateway", "mcp", "summarizer"] as const;
+
+export type Caller = (typeof CALLERS)[number];
 
 /**
  * Which internal routes each caller may use (docs/phase4-api.md §3.1, §3.2, §3.4). Keys are `METHOD path`, with
  * `{name}` standing for one path segment. A route outside the caller's set is a 404, the same as an unknown one.
  */
-export const CALLER_ROUTES: Record<Caller, readonly string[]> = {
+export const CALLER_ROUTES: Readonly<Record<Caller, readonly string[]>> = {
   gateway: [
     "GET /connectors",
     "PUT /credentials/{connector}",
@@ -32,9 +34,6 @@ export const CALLER_ROUTES: Record<Caller, readonly string[]> = {
   ],
 };
 
-/** Callers in the order their tokens are compared. */
-const CALLERS = ["gateway", "mcp", "summarizer"] as const;
-
 /** True when `caller` may use the route; `routeKey` is `METHOD path` in the same `{name}` form as CALLER_ROUTES. */
 export function callerMayUse(caller: Caller, routeKey: string): boolean {
   return CALLER_ROUTES[caller].includes(routeKey);
@@ -57,16 +56,4 @@ export function identifyCaller(
   const index = matches.indexOf(true);
   if (index !== -1) return CALLERS[index] as Caller;
   throw new HttpError(404, "Not found");
-}
-
-function tokenMatches(
-  presented: string | undefined,
-  expected: string,
-): boolean {
-  const a = Buffer.from(presented ?? "", "utf8");
-  const b = Buffer.from(expected, "utf8");
-  // timingSafeEqual needs equal lengths; comparing against itself on a mismatch keeps the work constant.
-  const sameLength = a.length === b.length;
-  const equal = timingSafeEqual(sameLength ? a : b, b);
-  return sameLength && equal && presented !== undefined;
 }

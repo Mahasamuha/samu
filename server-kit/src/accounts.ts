@@ -1,8 +1,26 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { HttpError } from "./errors.js";
 import { log } from "./log.js";
 
 /** Header carrying a unit's service token on calls to the accounts service. */
 export const SERVICE_TOKEN_HEADER = "x-samu-service-token";
+
+/**
+ * Compares a presented service token with the expected one in constant time. Both sides are hashed first, so the
+ * comparison runs over equal-length digests and doesn't branch on the length.
+ */
+export function tokenMatches(
+  presented: string | undefined,
+  expected: string,
+): boolean {
+  // A missing header is compared as the empty string, so it costs the same as a wrong one; it never matches.
+  const equal = timingSafeEqual(digest(presented ?? ""), digest(expected));
+  return equal && presented !== undefined;
+}
+
+function digest(value: string): Buffer {
+  return createHash("sha256").update(value, "utf8").digest();
+}
 
 const ACCOUNTS_TIMEOUT_MS = 5_000;
 

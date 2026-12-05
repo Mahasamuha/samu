@@ -7,7 +7,7 @@ import {
 } from "@samu/server-kit";
 import { loadConfig } from "./config.js";
 import { createHandler } from "./server.js";
-import { AccountsVirtualKeys } from "./virtualKey.js";
+import { summarizerVirtualKeys } from "./virtualKey.js";
 
 const config = loadConfig();
 const accounts = {
@@ -18,7 +18,7 @@ const handle = createHandler(config, {
   // Internal tokens only: the user's token never reaches this service. Keys come from accounts, cached and
   // refetched on an unknown kid.
   verifier: new InternalTokenVerifier(new RemoteKeySource(accounts)),
-  virtualKeys: new AccountsVirtualKeys(accounts),
+  virtualKeys: summarizerVirtualKeys(accounts),
 });
 
 const httpServer = createServer((req, res) => void handle(req, res));
