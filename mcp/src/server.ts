@@ -423,6 +423,12 @@ function registerFilesSummarize(server: McpServer, files: FilesContext): void {
           .array(
             z.object({
               share: z.string().min(1),
+              host: z
+                .string()
+                .min(1)
+                .max(255)
+                .optional()
+                .describe("The host files_search gave with the share, if any."),
               path: z.string().min(1).max(1024),
             }),
           )

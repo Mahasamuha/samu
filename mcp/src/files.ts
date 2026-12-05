@@ -52,8 +52,10 @@ export interface FilesContext {
   upstreamTimeoutMs?: number;
 }
 
+/** `host` is present only when Constellation's `list_shares` reported one for the share. */
 export interface SearchResult {
   share: string;
+  host?: string;
   path: string;
   lines?: Array<{ line: number; text: string }>;
 }
@@ -68,11 +70,17 @@ export interface SearchOutcome {
 export interface SummarizeOutcome {
   documents: Array<{
     share: string;
+    host?: string;
     path: string;
     summary: string;
     truncated: boolean;
   }>;
-  skipped: Array<{ share: string; path: string; reason: string }>;
+  skipped: Array<{
+    share: string;
+    host?: string;
+    path: string;
+    reason: string;
+  }>;
 }
 
 interface Share {
@@ -219,7 +227,7 @@ async function searchShare(
     const matches = Array.isArray(reply.matches) ? reply.matches : [];
     const results = matches
       .filter(isShortString)
-      .map((path) => ({ share: target.share, path }));
+      .map((path) => ({ share: target.share, ...hostOf(target), path }));
     return {
       results: results.slice(0, config.filesMaxResults),
       truncated:
@@ -245,6 +253,7 @@ async function searchShare(
       }));
     results.push({
       share: target.share,
+      ...hostOf(target),
       path: entry.file,
       ...(lines.length > 0 ? { lines } : {}),
     });
@@ -267,7 +276,7 @@ type Excerpt =
 export async function filesSummarize(
   ctx: FilesContext,
   args: {
-    files: Array<{ share: string; path: string }>;
+    files: Array<{ share: string; host?: string; path: string }>;
     question?: string;
   },
 ): Promise<SummarizeOutcome> {
@@ -280,18 +289,40 @@ export async function filesSummarize(
       const chosen = args.files.slice(0, ctx.config.filesMaxDocuments);
       const skipped: SummarizeOutcome["skipped"] = args.files
         .slice(ctx.config.filesMaxDocuments)
-        .map(({ share, path }) => ({ share, path, reason: "over_limit" }));
+        .map(({ share, host, path }) => ({
+          share,
+          ...(host ? { host } : {}),
+          path,
+          reason: "over_limit",
+        }));
 
+      // What each file is reported as: the host `list_shares` gave its share, else the one the caller named.
+      const located = chosen.map((file) => {
+        const resolved = resolveShare(known, file.share, file.host);
+        const host = resolved.target?.host ?? file.host;
+        return {
+          resolved,
+          link: {
+            share: file.share,
+            ...(host ? { host } : {}),
+            path: file.path,
+          },
+        };
+      });
       const excerpts = await Promise.all(
-        chosen.map((file) =>
-          fetchExcerpt(
-            up,
-            ctx.config,
-            known,
-            file.share,
-            file.path,
-            timeoutOf(ctx),
-          ),
+        located.map(({ resolved, link }) =>
+          resolved.target
+            ? fetchExcerpt(
+                up,
+                ctx.config,
+                resolved.target,
+                link.path,
+                timeoutOf(ctx),
+              )
+            : Promise.resolve<Excerpt>({
+                kind: "skip",
+                reason: resolved.reason,
+              }),
         ),
       );
       const documents: Array<{
@@ -300,9 +331,9 @@ export async function filesSummarize(
         text: string;
         truncated: boolean;
       }> = [];
-      const sent: Array<{ share: string; path: string }> = [];
+      const sent: Array<{ share: string; host?: string; path: string }> = [];
       excerpts.forEach((excerpt, i) => {
-        const file = chosen[i] as { share: string; path: string };
+        const file = (located[i] as (typeof located)[number]).link;
         if (excerpt.kind === "skip") {
           skipped.push({ ...file, reason: excerpt.reason });
           return;
@@ -347,19 +378,40 @@ export async function filesSummarize(
   return outcome;
 }
 
+/**
+ * The share a file named. With a host, the share on that host; without one, the share by name alone, which is
+ * ambiguous when two hosts expose the same name: that is reported, never guessed.
+ */
+function resolveShare(
+  known: Share[],
+  share: string,
+  host: string | undefined,
+):
+  | { target: Share; reason?: undefined }
+  | { target?: undefined; reason: string } {
+  const matches = known.filter(
+    (s) => s.share === share && (host === undefined || s.host === host),
+  );
+  if (matches.length === 0) return { reason: "unknown_share" };
+  if (matches.length > 1) return { reason: "ambiguous_share" };
+  return { target: matches[0] as Share };
+}
+
+/** The `host` key of an output entry: present only when `list_shares` reported one. */
+function hostOf(target: Share): { host?: string } {
+  return target.host ? { host: target.host } : {};
+}
+
 /** `file_info`, then `read_file` from line 1 with an `end_line` estimated from the byte limit, cut to the byte limit. */
 async function fetchExcerpt(
   up: Constellation,
   config: Pick<Config, "filesMaxDocumentBytes">,
-  known: Share[],
-  share: string,
+  target: Share,
   path: string,
   timeoutMs: number,
 ): Promise<Excerpt> {
-  const target = known.find((s) => s.share === share);
-  if (!target) return { kind: "skip", reason: "unknown_share" };
   const location = {
-    share,
+    share: target.share,
     ...(target.host ? { host: target.host } : {}),
     relative_path: path,
   };

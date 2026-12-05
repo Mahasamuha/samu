@@ -179,6 +179,7 @@ const textOf = (r: ToolResult) =>
 interface SearchBody {
   results: Array<{
     share: string;
+    host?: string;
     path: string;
     lines?: Array<{ line: number; text: string }>;
   }>;
@@ -189,11 +190,17 @@ interface SearchBody {
 interface SummarizeBody {
   documents: Array<{
     share: string;
+    host?: string;
     path: string;
     summary: string;
     truncated: boolean;
   }>;
-  skipped: Array<{ share: string; path: string; reason: string }>;
+  skipped: Array<{
+    share: string;
+    host?: string;
+    path: string;
+    reason: string;
+  }>;
 }
 const searchBody = (r: ToolResult) => JSON.parse(textOf(r)) as SearchBody;
 const summarizeBody = (r: ToolResult) => JSON.parse(textOf(r)) as SummarizeBody;
@@ -211,7 +218,7 @@ async function search(
 
 async function summarize(
   args: {
-    files: Array<{ share: string; path: string }>;
+    files: Array<{ share: string; host?: string; path: string }>;
     question?: string;
   },
   options: Options = {},
@@ -327,10 +334,10 @@ describe("files_search", () => {
     );
     const body = searchBody(result);
     assert.deepEqual(body.results, [
-      { share: "notes", path: "a1.md" },
-      { share: "notes", path: "a2.md" },
-      { share: "docs", path: "b1.md" },
-      { share: "docs", path: "b2.md" },
+      { share: "notes", host: "host-a", path: "a1.md" },
+      { share: "notes", host: "host-a", path: "a2.md" },
+      { share: "docs", host: "host-b", path: "b1.md" },
+      { share: "docs", host: "host-b", path: "b2.md" },
     ]);
     assert.equal(body.truncated, true);
     assert.equal(body.seen, 6);
@@ -405,7 +412,9 @@ describe("files_search", () => {
       { timeoutMs: 250 },
     );
     const body = searchBody(result);
-    assert.deepEqual(body.results, [{ share: "notes", path: "a.md" }]);
+    assert.deepEqual(body.results, [
+      { share: "notes", host: "host-a", path: "a.md" },
+    ]);
     assert.deepEqual(body.skippedShares, [
       { share: "docs", reason: "timeout" },
       { share: "media", reason: "unavailable" },
@@ -438,6 +447,7 @@ describe("files_search", () => {
     assert.equal(body.results[0]?.lines?.[0]?.text.length, 200);
     assert.deepEqual(body.results[1], {
       share: "notes",
+      host: "host-a",
       path: "other.md",
       lines: [{ line: 9, text: "short" }],
     });
@@ -457,7 +467,9 @@ describe("files_search", () => {
       shares: ["notes"],
     });
     const body = searchBody(result);
-    assert.deepEqual(body.results, [{ share: "notes", path: "ok.md" }]);
+    assert.deepEqual(body.results, [
+      { share: "notes", host: "host-a", path: "ok.md" },
+    ]);
     assert.equal(body.truncated, true);
   });
 
@@ -532,12 +544,14 @@ describe("files_summarize", () => {
       documents: [
         {
           share: "notes",
+          host: "host-a",
           path: "a.md",
           summary: `${SUMMARY} 0`,
           truncated: false,
         },
         {
           share: "docs",
+          host: "host-b",
           path: "sub/b.md",
           summary: `${SUMMARY} 1`,
           truncated: false,
@@ -585,7 +599,7 @@ describe("files_summarize", () => {
       ],
     );
     assert.deepEqual(body.skipped, [
-      { share: "notes", path: "b.md", reason: "no_summary" },
+      { share: "notes", host: "host-a", path: "b.md", reason: "no_summary" },
     ]);
   });
 
@@ -688,12 +702,17 @@ describe("files_summarize", () => {
       ["notes/good.md"],
     );
     assert.deepEqual(summarizeBody(result).skipped, [
-      { share: "notes", path: "dir", reason: "not_a_file" },
-      { share: "notes", path: "binary.bin", reason: "not_text" },
-      { share: "notes", path: "nul.dat", reason: "not_text" },
-      { share: "notes", path: "latin.txt", reason: "not_text" },
-      { share: "notes", path: "blank.md", reason: "empty" },
-      { share: "notes", path: "weird.md", reason: "not_text" },
+      { share: "notes", host: "host-a", path: "dir", reason: "not_a_file" },
+      {
+        share: "notes",
+        host: "host-a",
+        path: "binary.bin",
+        reason: "not_text",
+      },
+      { share: "notes", host: "host-a", path: "nul.dat", reason: "not_text" },
+      { share: "notes", host: "host-a", path: "latin.txt", reason: "not_text" },
+      { share: "notes", host: "host-a", path: "blank.md", reason: "empty" },
+      { share: "notes", host: "host-a", path: "weird.md", reason: "not_text" },
     ]);
   });
 
@@ -704,7 +723,9 @@ describe("files_summarize", () => {
     assert.notEqual(result.isError, true);
     assert.deepEqual(summarizeBody(result), {
       documents: [],
-      skipped: [{ share: "notes", path: "dir", reason: "not_a_file" }],
+      skipped: [
+        { share: "notes", host: "host-a", path: "dir", reason: "not_a_file" },
+      ],
     });
   });
 
@@ -725,7 +746,7 @@ describe("files_summarize", () => {
     );
     assert.equal(fake.calls.filter((c) => c.tool === "file_info").length, 0);
     assert.deepEqual(summarizeBody(result).skipped, [
-      { share: "notes", path: "a.md", reason: "unavailable" },
+      { share: "notes", host: "host-a", path: "a.md", reason: "unavailable" },
     ]);
   });
 
@@ -740,7 +761,7 @@ describe("files_summarize", () => {
     );
     assert.equal(summarizerCalls.length, 0);
     assert.deepEqual(summarizeBody(result).skipped, [
-      { share: "notes", path: "big.md", reason: "unavailable" },
+      { share: "notes", host: "host-a", path: "big.md", reason: "unavailable" },
     ]);
   });
 
@@ -795,7 +816,14 @@ describe("files_summarize", () => {
       assert.notEqual(result.isError, true);
       assert.deepEqual(summarizeBody(result), {
         documents: [],
-        skipped: [{ share: "notes", path: "a.md", reason: "no_summary" }],
+        skipped: [
+          {
+            share: "notes",
+            host: "host-a",
+            path: "a.md",
+            reason: "no_summary",
+          },
+        ],
       });
     });
 
@@ -818,6 +846,152 @@ describe("files_summarize", () => {
     });
     assert.equal(result.isError, true);
     assert.equal(fake.calls.filter((c) => c.tool === "read_file").length, 0);
+  });
+});
+
+describe("host on files tools", () => {
+  const twoHosts = () =>
+    fake.on("list_shares", () => ({
+      shares: [
+        { share: "notes", host: "host-a" },
+        { share: "notes", host: "host-b" },
+        { share: "docs", host: "host-b" },
+      ],
+    }));
+
+  test("a host that list_shares reported goes out with each result and is used upstream", async () => {
+    fake.on("find_files", () => ({ matches: ["a.md"], truncated: false }));
+    const { result } = await search({
+      pattern: "*",
+      by: "name",
+      shares: ["notes"],
+    });
+    assert.deepEqual(searchBody(result).results, [
+      { share: "notes", host: "host-a", path: "a.md" },
+    ]);
+  });
+
+  test("with no host from list_shares the key is absent everywhere, never null or empty", async () => {
+    fake.on("list_shares", () => ({
+      shares: [{ share: "notes" }, { share: "docs", host: "" }],
+    }));
+    fake.on("find_files", () => ({ matches: ["a.md"], truncated: false }));
+    fake.on("grep_files", () => ({
+      results: [{ file: "a.md", matches: [{ line: 1, text: "x" }] }],
+      truncated: false,
+    }));
+    for (const by of ["name", "content"] as const) {
+      const { result } = await search({ pattern: "*", by });
+      assert.doesNotMatch(textOf(result), /host/);
+      assert.equal(searchBody(result).results.length, 2);
+    }
+    for (const call of fake.wire) assert.equal("host" in call.args, false);
+
+    serveFile({ type: "file", size: 1 }, { content: "hello", total_lines: 1 });
+    fake.wire = [];
+    const { result } = await summarize({
+      files: [
+        { share: "notes", path: "a.md" },
+        { share: "nope", path: "b.md" },
+      ],
+    });
+    assert.doesNotMatch(textOf(result), /host/);
+    assert.equal(summarizeBody(result).documents.length, 1);
+    for (const call of fake.wire) assert.equal("host" in call.args, false);
+  });
+
+  test("search: two hosts with the same share name both appear, each with its own host", async () => {
+    twoHosts();
+    fake.on("find_files", (args) => ({
+      matches: [`${String(args.host)}.md`],
+      truncated: false,
+    }));
+    const { result } = await search({
+      pattern: "*.md",
+      by: "name",
+      shares: ["notes"],
+    });
+    assert.deepEqual(searchBody(result).results, [
+      { share: "notes", host: "host-a", path: "host-a.md" },
+      { share: "notes", host: "host-b", path: "host-b.md" },
+    ]);
+  });
+
+  test("summarize: an explicit host picks the share on that host", async () => {
+    twoHosts();
+    serveFile({ type: "file", size: 1 }, { content: "hello", total_lines: 1 });
+    const { result } = await summarize({
+      files: [{ share: "notes", host: "host-b", path: "a.md" }],
+    });
+    for (const call of fake.wire.filter((c) => c.tool !== "list_shares"))
+      assert.equal(call.args.host, "host-b");
+    assert.deepEqual(summarizeBody(result), {
+      documents: [
+        {
+          share: "notes",
+          host: "host-b",
+          path: "a.md",
+          summary: `${SUMMARY} 0`,
+          truncated: false,
+        },
+      ],
+      skipped: [],
+    });
+  });
+
+  test("summarize: a share name on two hosts with no host given is skipped as ambiguous_share, not guessed", async () => {
+    twoHosts();
+    serveFile({ type: "file", size: 1 }, { content: "hello", total_lines: 1 });
+    const { result } = await summarize({
+      files: [
+        { share: "notes", path: "a.md" },
+        { share: "docs", path: "b.md" },
+      ],
+    });
+    assert.deepEqual(summarizeBody(result).skipped, [
+      { share: "notes", path: "a.md", reason: "ambiguous_share" },
+    ]);
+    assert.deepEqual(
+      summarizeBody(result).documents.map((d) => [d.share, d.host]),
+      [["docs", "host-b"]],
+    );
+    assert.equal(fake.calls.filter((c) => c.tool === "file_info").length, 1);
+  });
+
+  test("summarize: a host list_shares doesn't know for that share is unknown_share, and is echoed", async () => {
+    twoHosts();
+    serveFile({ type: "file", size: 1 }, { content: "hello", total_lines: 1 });
+    const { result } = await summarize({
+      files: [
+        { share: "notes", host: "host-z", path: "a.md" },
+        { share: "docs", host: "host-a", path: "b.md" },
+      ],
+    });
+    assert.deepEqual(summarizeBody(result).skipped, [
+      { share: "notes", host: "host-z", path: "a.md", reason: "unknown_share" },
+      { share: "docs", host: "host-a", path: "b.md", reason: "unknown_share" },
+    ]);
+    assert.equal(fake.calls.filter((c) => c.tool === "file_info").length, 0);
+    assert.equal(summarizerCalls.length, 0);
+  });
+
+  test("the input host is a string of 1 to 255 characters", async () => {
+    serveFile({ type: "file", size: 1 }, { content: "hello", total_lines: 1 });
+    const { client } = await connect({ summarizer: true });
+    for (const host of ["", "h".repeat(256), 5]) {
+      const result = await client.callTool({
+        name: "files_summarize",
+        arguments: { files: [{ share: "notes", host, path: "a.md" }] },
+      });
+      assert.equal(result.isError, true);
+    }
+    const ok = await client.callTool({
+      name: "files_summarize",
+      arguments: {
+        files: [{ share: "notes", host: "h".repeat(255), path: "a.md" }],
+      },
+    });
+    assert.notEqual(ok.isError, true);
   });
 });
 
