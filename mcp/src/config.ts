@@ -1,6 +1,7 @@
 import {
   ConfigError,
   integer,
+  positiveInteger,
   required,
   requiredServiceToken,
   trimTrailingSlash,
@@ -29,7 +30,7 @@ export interface Config {
   filesMaxDocuments: number;
   /** Each file's text is cut to this many bytes, on a character boundary, before it is sent. */
   filesMaxDocumentBytes: number;
-  /** The summarizer; unset, `files_summarize` isn't offered and file text is never read (docs/phase4-api.md §3a). */
+  /** The summarizer; unset, `files_summarize` isn't offered, so no file's text is fetched at all (docs/phase4-api.md §3a). */
   summarizer: { url: string; token: string } | undefined;
 }
 
@@ -44,7 +45,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     searchMaxPages: integer(env, "SEARCH_MAX_PAGES", 8),
     weatherUnits: units(env, "WEATHER_UNITS", "us"),
     maxBodyBytes: integer(env, "MAX_BODY_BYTES", 64 * 1024),
-    filesMaxResults: positiveInteger(env, "FILES_MAX_RESULTS", 20),
+    filesMaxResults: filesMaxResults(env),
     filesMaxDocuments: positiveInteger(env, "FILES_MAX_DOCUMENTS", 5),
     filesMaxDocumentBytes: positiveInteger(
       env,
@@ -60,13 +61,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
 }
 
-function positiveInteger(
-  env: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number,
-): number {
-  const value = integer(env, name, fallback);
-  if (value < 1) throw new ConfigError(`${name} must be at least 1`);
+/** Capped so that a reply of this many results fits the phone's reply limit (docs/phase4-api.md §5). */
+export const MAX_FILES_MAX_RESULTS = 100;
+
+function filesMaxResults(env: NodeJS.ProcessEnv): number {
+  const value = positiveInteger(env, "FILES_MAX_RESULTS", 20);
+  if (value > MAX_FILES_MAX_RESULTS)
+    throw new ConfigError(
+      `FILES_MAX_RESULTS must be at most ${MAX_FILES_MAX_RESULTS}`,
+    );
   return value;
 }
 

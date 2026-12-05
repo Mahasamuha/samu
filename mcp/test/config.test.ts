@@ -159,6 +159,17 @@ test("files limits are read, and must be at least 1", () => {
   ])
     assert.throws(
       () => loadConfig({ ...minimal, [name]: "0" }),
-      new RegExp(`${name} must be at least 1`),
+      new RegExp(`${name} must be a positive integer`),
     );
+});
+
+test("FILES_MAX_RESULTS is at most 100: the service refuses to start above it", () => {
+  assert.equal(
+    loadConfig({ ...minimal, FILES_MAX_RESULTS: "100" }).filesMaxResults,
+    100,
+  );
+  assert.throws(
+    () => loadConfig({ ...minimal, FILES_MAX_RESULTS: "101" }),
+    /FILES_MAX_RESULTS must be at most 100/,
+  );
 });
