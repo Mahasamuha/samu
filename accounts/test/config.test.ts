@@ -16,6 +16,7 @@ function validEnv(overrides: Record<string, string | undefined> = {}) {
     ACCOUNTS_MASTER_KEY_VERSION: "1",
     ACCOUNTS_GATEWAY_TOKEN: "g".repeat(32),
     ACCOUNTS_MCP_TOKEN: "m".repeat(32),
+    ACCOUNTS_SUMMARIZER_TOKEN: "z".repeat(32),
     ISSUER_URL: "https://idp.example.invalid/application/o/samu/",
     AUDIENCE: "samu-test",
     PUBLIC_BASE_URL: "https://gateway.example.invalid/",
@@ -98,6 +99,7 @@ describe("loadConfig", () => {
       "ACCOUNTS_MASTER_KEY_VERSION",
       "ACCOUNTS_GATEWAY_TOKEN",
       "ACCOUNTS_MCP_TOKEN",
+      "ACCOUNTS_SUMMARIZER_TOKEN",
       "ISSUER_URL",
       "AUDIENCE",
       "PUBLIC_BASE_URL",
@@ -148,6 +150,10 @@ describe("loadConfig", () => {
       { ACCOUNTS_MCP_TOKEN: "x".repeat(31) },
       /ACCOUNTS_MCP_TOKEN must be at least 32/,
     );
+    rejects(
+      { ACCOUNTS_SUMMARIZER_TOKEN: "x".repeat(31) },
+      /ACCOUNTS_SUMMARIZER_TOKEN must be at least 32/,
+    );
   });
 
   test("service tokens must differ", () => {
@@ -155,6 +161,20 @@ describe("loadConfig", () => {
       {
         ACCOUNTS_GATEWAY_TOKEN: "s".repeat(32),
         ACCOUNTS_MCP_TOKEN: "s".repeat(32),
+      },
+      /must differ/,
+    );
+    rejects(
+      {
+        ACCOUNTS_MCP_TOKEN: "s".repeat(32),
+        ACCOUNTS_SUMMARIZER_TOKEN: "s".repeat(32),
+      },
+      /must differ/,
+    );
+    rejects(
+      {
+        ACCOUNTS_GATEWAY_TOKEN: "s".repeat(32),
+        ACCOUNTS_SUMMARIZER_TOKEN: "s".repeat(32),
       },
       /must differ/,
     );

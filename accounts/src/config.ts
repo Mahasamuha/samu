@@ -39,6 +39,7 @@ export interface Config {
   serviceTokens: {
     gateway: string;
     mcp: string;
+    summarizer: string;
   };
   /** Issuer exactly as it appears in the token's `iss` claim. */
   issuerUrl: string;
@@ -62,14 +63,16 @@ export interface Config {
 const MIN_SERVICE_TOKEN_LENGTH = 32;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  // identifyCaller checks the gateway token first, so a shared value would give the MCP caller the gateway's routes.
-  if (
-    env.ACCOUNTS_GATEWAY_TOKEN &&
-    env.ACCOUNTS_GATEWAY_TOKEN === env.ACCOUNTS_MCP_TOKEN
-  )
-    throw new ConfigError(
-      "ACCOUNTS_GATEWAY_TOKEN and ACCOUNTS_MCP_TOKEN must differ",
-    );
+  // identifyCaller returns the first caller whose token matches, so a shared value would give a later caller an
+  // earlier one's routes.
+  const names = [
+    "ACCOUNTS_GATEWAY_TOKEN",
+    "ACCOUNTS_MCP_TOKEN",
+    "ACCOUNTS_SUMMARIZER_TOKEN",
+  ];
+  const values = names.map((name) => env[name]).filter(Boolean);
+  if (new Set(values).size !== values.length)
+    throw new ConfigError(`${names.join(", ")} must differ`);
   return {
     version: env.SAMU_VERSION || "dev",
     port: integer(env, "PORT", 8080),
@@ -85,6 +88,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     serviceTokens: {
       gateway: serviceToken(env, "ACCOUNTS_GATEWAY_TOKEN"),
       mcp: serviceToken(env, "ACCOUNTS_MCP_TOKEN"),
+      summarizer: serviceToken(env, "ACCOUNTS_SUMMARIZER_TOKEN"),
     },
     issuerUrl: httpsUrl(env, "ISSUER_URL"),
     jwksUrl: env.JWKS_URL ? httpsUrl(env, "JWKS_URL") : undefined,

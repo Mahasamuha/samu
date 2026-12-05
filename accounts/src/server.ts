@@ -68,7 +68,7 @@ interface UserContext extends BaseContext {
   authorization: string;
 }
 
-/** A route for MCP: the principal comes from the internal token and must already exist. */
+/** A route for MCP or the summarizer: the principal comes from the internal token and must already exist. */
 interface InternalContext extends BaseContext {
   principal: Principal;
 }
@@ -201,6 +201,14 @@ export const ROUTES: readonly Route[] = [
       );
       return { status: "ok" };
     },
+  },
+  {
+    // The summarizer's own route (docs/phase4-api.md §3.4): same lookup as the gateway's, billed to the asking person.
+    key: "GET /internal/summarizer/virtual-key",
+    auth: "internal",
+    handle: async (context, deps) => ({
+      virtualKey: await deps.virtualKeys.lookup(context.principal.id),
+    }),
   },
   {
     key: "GET /internal/signing-keys",

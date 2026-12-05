@@ -3,7 +3,11 @@ import { describe, test } from "node:test";
 import { HttpError } from "@samu/server-kit";
 import { CALLER_ROUTES, callerMayUse, identifyCaller } from "../src/auth.js";
 
-const tokens = { gateway: "g".repeat(40), mcp: "m".repeat(40) };
+const tokens = {
+  gateway: "g".repeat(40),
+  mcp: "m".repeat(40),
+  summarizer: "s".repeat(40),
+};
 
 function notFound(header: string | undefined) {
   assert.throws(
@@ -17,6 +21,7 @@ describe("identifyCaller", () => {
   test("maps each token to its caller", () => {
     assert.equal(identifyCaller(tokens.gateway, tokens), "gateway");
     assert.equal(identifyCaller(tokens.mcp, tokens), "mcp");
+    assert.equal(identifyCaller(tokens.summarizer, tokens), "summarizer");
   });
 
   test("rejects a wrong, missing, empty or differently sized token with a 404", () => {
@@ -38,10 +43,34 @@ describe("route permissions", () => {
     assert.ok(!callerMayUse("gateway", "POST /internal/resolve"));
   });
 
-  test("no route is shared between callers", () => {
-    const shared = CALLER_ROUTES.gateway.filter((r) =>
-      CALLER_ROUTES.mcp.includes(r),
-    );
-    assert.deepEqual(shared, []);
+  test("the summarizer gets only its virtual-key route and the signing keys", () => {
+    assert.deepEqual([...CALLER_ROUTES.summarizer].sort(), [
+      "GET /internal/signing-keys",
+      "GET /internal/summarizer/virtual-key",
+    ]);
+    assert.ok(!callerMayUse("summarizer", "GET /internal/virtual-key"));
+    assert.ok(!callerMayUse("summarizer", "POST /internal/resolve"));
+    assert.ok(!callerMayUse("gateway", "GET /internal/summarizer/virtual-key"));
+    assert.ok(!callerMayUse("mcp", "GET /internal/summarizer/virtual-key"));
+  });
+
+  test("only the signing keys are shared between callers", () => {
+    const callers = Object.keys(CALLER_ROUTES) as Array<
+      keyof typeof CALLER_ROUTES
+    >;
+    for (const a of callers)
+      for (const b of callers) {
+        if (a >= b) continue;
+        const shared = CALLER_ROUTES[a].filter((r) =>
+          CALLER_ROUTES[b].includes(r),
+        );
+        assert.deepEqual(
+          shared,
+          a === "mcp" && b === "summarizer"
+            ? ["GET /internal/signing-keys"]
+            : [],
+          `${a} and ${b}`,
+        );
+      }
   });
 });
