@@ -7,6 +7,7 @@ import { HttpError } from "@samu/server-kit";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CapabilityCatalog } from "../src/capabilities.js";
 import type { Config } from "../src/config.js";
+import { apiKeyFields } from "../src/credentials.js";
 import {
   connectorsFor,
   createHandlers,
@@ -419,7 +420,7 @@ test("a tools/call resolves only the called tool's connector and runs with that 
   ]);
   assert.equal(
     calls[0]?.headers["x-subscription-token"],
-    ALL_KEYS.brave?.fields.apiKey,
+    apiKeyFields(ALL_KEYS.brave)?.apiKey,
   );
 });
 
@@ -462,6 +463,7 @@ test("accounts failing is a 503 accounts_unavailable, not an empty tool list", a
     credentials: {
       resolve: () =>
         Promise.reject(new HttpError(503, "down", {}, "accounts_unavailable")),
+      markNeedsReconnect: () => Promise.resolve("active" as const),
     },
   });
   const server = createServer((req, res) => void handle(req, res));

@@ -8,7 +8,11 @@ import {
   type Connector,
   type Field,
 } from "./catalog.js";
-import type { OAuthConnections, ResolvedOAuth } from "./oauthConnections.js";
+import type {
+  ConnectionStatus,
+  OAuthConnections,
+  ResolvedOAuth,
+} from "./oauthConnections.js";
 import {
   resolveCredential,
   type Candidate,
@@ -107,7 +111,10 @@ export interface CredentialServiceDeps {
   >;
   virtualKeys: { repin(principalIds: readonly string[]): Promise<void> };
   /** OAuth connections: statuses, resolution with token refresh, and deletion. */
-  oauth: Pick<OAuthConnections, "statuses" | "resolve" | "remove">;
+  oauth: Pick<
+    OAuthConnections,
+    "statuses" | "resolve" | "remove" | "needsReconnect"
+  >;
   /** Models a new Anthropic provider key may serve; the same list as the virtual keys' allowlist. */
   allowedModels: string[];
   /** Upstream MCP URLs by the env var name a catalog entry names; an unset one makes the connector unavailable. */
@@ -312,6 +319,23 @@ export class CredentialService {
       });
     }
     return { resolved };
+  }
+
+  /**
+   * The MCP service reports that an OAuth upstream rejected the principal's token (docs/phase4-api.md §3.2): one
+   * forced refresh decides whether the connection needs reconnecting.
+   * @throws HttpError 404 `unknown_connector`, or `no_credential` for a connector that has no OAuth connection.
+   */
+  async needsReconnect(
+    principalId: string,
+    connectorId: string,
+  ): Promise<{ status: ConnectionStatus }> {
+    const connector = requireConnector(connectorId);
+    if (connector.auth.kind !== "oauth_mcp")
+      throw new HttpError(404, "No connection", {}, "no_credential");
+    return {
+      status: await this.deps.oauth.needsReconnect(principalId, connector.id),
+    };
   }
 
   /** The configured upstream URL of an OAuth connector; undefined for any other or an unconfigured one. */

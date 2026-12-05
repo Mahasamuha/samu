@@ -62,6 +62,17 @@ export function integer(
   return value;
 }
 
+/** An integer of at least 1; unset or empty gives `fallback`. */
+export function positiveInteger(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+): number {
+  const value = integer(env, name, fallback);
+  if (value < 1) throw new ConfigError(`${name} must be a positive integer`);
+  return value;
+}
+
 /** A required number greater than zero. */
 export function positiveNumber(env: NodeJS.ProcessEnv, name: string): number {
   const value = Number(required(env, name));

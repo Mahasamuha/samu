@@ -131,6 +131,14 @@ describe("server", () => {
           calls.push(`resolve ${id} ${JSON.stringify(requested)}`);
           return Promise.resolve({ resolved: {} });
         },
+        needsReconnect: (id, connector) => {
+          calls.push(`needs-reconnect ${id} ${connector}`);
+          return connector === "brave"
+            ? Promise.reject(
+                new HttpError(404, "No connection", {}, "no_credential"),
+              )
+            : Promise.resolve({ status: "needs_reconnect" as const });
+        },
       },
       connect: {
         start: (id, connector) => {
@@ -600,7 +608,18 @@ describe("server", () => {
     assert.equal(res.status, 401);
   });
 
-  test("needs-reconnect is implemented for MCP and answers 404 no_credential for API-key state", async () => {
+  test("needs-reconnect answers 200 with the status for the MCP caller and passes the principal and connector on", async () => {
+    calls.length = 0;
+    const res = await request(
+      "/internal/connections/constellation/needs-reconnect",
+      { method: "POST", token: MCP, auth: INTERNAL },
+    );
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { status: "needs_reconnect" });
+    assert.deepEqual(calls, ["needs-reconnect id-of-sub-1 constellation"]);
+  });
+
+  test("needs-reconnect answers the service's 404 no_credential for an API-key connector", async () => {
     const res = await request("/internal/connections/brave/needs-reconnect", {
       method: "POST",
       token: MCP,
@@ -608,6 +627,22 @@ describe("server", () => {
     });
     assert.equal(res.status, 404);
     assert.equal(await reasonOf(res), "no_credential");
+  });
+
+  test("needs-reconnect is the MCP token's alone, with a valid internal token", async () => {
+    const path = "/internal/connections/constellation/needs-reconnect";
+    const gateway = await request(path, {
+      method: "POST",
+      token: GATEWAY,
+      auth: INTERNAL,
+    });
+    assert.equal(gateway.status, 404);
+    const user = await request(path, {
+      method: "POST",
+      token: MCP,
+      auth: VALID,
+    });
+    assert.equal(user.status, 401);
   });
 
   test("POST /connect/{connector}/start needs the gateway token and a user token, and answers the URL", async () => {

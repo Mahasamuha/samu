@@ -1,6 +1,11 @@
 import { afterEach, mock } from "node:test";
 import type { Config } from "../src/config.js";
-import type { ApiKeyCredential, CredentialSource } from "../src/credentials.js";
+import type {
+  ConnectionStatus,
+  Credential,
+  CredentialSource,
+} from "../src/credentials.js";
+import { HttpError } from "@samu/server-kit";
 
 // Stubs made with the global mock are undone after every test in the importing file.
 afterEach(() => mock.restoreAll());
@@ -18,6 +23,10 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     searchMaxPages: 3,
     weatherUnits: "us",
     maxBodyBytes: 64 * 1024,
+    filesMaxResults: 20,
+    filesMaxDocuments: 5,
+    filesMaxDocumentBytes: 16_384,
+    summarizer: undefined,
     ...overrides,
   };
 }
@@ -60,7 +69,7 @@ export function stubFetch(route: (url: URL) => Reply): FetchCall[] {
 }
 
 /** Credentials by connector id, as accounts would resolve them for the caller under test. */
-export type FakeCredentials = Record<string, ApiKeyCredential>;
+export type FakeCredentials = Record<string, Credential>;
 
 export const ALL_KEYS: FakeCredentials = {
   brave: { fields: { apiKey: FAKE_KEY } },
@@ -68,24 +77,39 @@ export const ALL_KEYS: FakeCredentials = {
   plex: { fields: { token: FAKE_KEY, url: "https://127.0.0.1:32400" } },
 };
 
+export interface FakeCredentialSource extends CredentialSource {
+  requests: Array<{
+    authorization: string;
+    connectors: readonly string[] | undefined;
+  }>;
+  /** The connectors reported as needing a reconnect, with the authorization presented. */
+  reconnects: Array<{ authorization: string; connector: string }>;
+  /** What accounts answers to needs-reconnect: dead by default; "fail" makes it unreachable. */
+  reconnectAnswer: ConnectionStatus | "fail";
+}
+
 /**
  * A credential source that answers from `credentials`, honoring the requested connector list like accounts does,
  * and records each request.
  */
 export function fakeCredentials(
   credentials: FakeCredentials = ALL_KEYS,
-): CredentialSource & {
-  requests: Array<{
-    authorization: string;
-    connectors: readonly string[] | undefined;
-  }>;
-} {
+): FakeCredentialSource {
   const requests: Array<{
     authorization: string;
     connectors: readonly string[] | undefined;
   }> = [];
-  return {
+  const reconnects: Array<{ authorization: string; connector: string }> = [];
+  const source: FakeCredentialSource = {
     requests,
+    reconnects,
+    reconnectAnswer: "needs_reconnect",
+    markNeedsReconnect: (authorization: string, connector: string) => {
+      reconnects.push({ authorization, connector });
+      return source.reconnectAnswer === "fail"
+        ? Promise.reject(new HttpError(503, "down", {}, "accounts_unavailable"))
+        : Promise.resolve(source.reconnectAnswer);
+    },
     resolve: (authorization, connectors) => {
       requests.push({ authorization, connectors });
       return Promise.resolve(
@@ -97,4 +121,5 @@ export function fakeCredentials(
       );
     },
   };
+  return source;
 }

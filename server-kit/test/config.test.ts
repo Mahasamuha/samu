@@ -5,6 +5,7 @@ import {
   httpsUrl,
   integer,
   list,
+  positiveInteger,
   positiveNumber,
   required,
   requiredServiceToken,
@@ -70,6 +71,20 @@ describe("config readers", () => {
         () => integer({ X: bad }, "X", 5),
         /X must be a non-negative integer/,
       );
+  });
+
+  test("positiveInteger is at least 1; unset or empty falls back", () => {
+    assert.equal(positiveInteger({ X: "1" }, "X", 5), 1);
+    assert.equal(positiveInteger({ X: "" }, "X", 5), 5);
+    assert.equal(positiveInteger({}, "X", 5), 5);
+    assert.throws(
+      () => positiveInteger({ X: "0" }, "X", 5),
+      /X must be a positive integer/,
+    );
+    assert.throws(
+      () => positiveInteger({ X: "1.5" }, "X", 5),
+      /X must be a non-negative integer/,
+    );
   });
 
   test("positiveNumber is required and greater than zero", () => {

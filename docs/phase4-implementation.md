@@ -1,6 +1,6 @@
 # Phase 4 implementation plan: principals, credentials, connectors
 
-Status: WP-K done 2026-11-30 (this file, `docs/phase4-plan.md`, `docs/phase4-api.md`, `docs/plan.md`, `CLAUDE.md`); WP-1, WP-2, V1 and V2 done 2026-11-30 (commits 4a11921, 2ec0077, 3acf092, a066585). The review-fix round (hardening, a Bifrost filter proxy, a shared server package) and WP-3 are done 2026-11-30 (commit 35df508; checked end to end on a scratch stack). WP-4 and WP-5 are done: built 2026-11-30 (commits 2230318, 8dcfa5a), deployed with WP-2 and WP-3 on the home server and checked on the Pixel 8 2026-12-01 (`docs/phase4-notes.md`); the second-person checks wait for a second person. WP-6 and WP-8 were planned together and built 2026-12-02, then checked on the workstation dev stack with the 6a (`docs/phase4-notes.md`): Constellation goes in read-only, the read-back templates leave phase 4, and the authorization server redirects straight to the app (`docs/phase4-plan.md` §2). Deployed on the home server and checked on the Pixel 8 with the first Play build 2026-12-04 (`docs/phase4-notes.md`). 2026-12-05: Constellation became find-and-summarize with a summarizer service (`docs/phase4-plan.md` §2); WP-S (the summarizer) was built 2026-12-05 on `feat/phase4-wp-s-summarizer`, not yet deployed; WP-7 is next. Drafted 2026-10-31. Builds on phase 3.5 (`docs/phase3.5-plan.md`): MCP `buildServer(principal)` builds a per-principal `capability://index`; upstream connector capabilities (Constellation) come from the accounts catalog; the MCP server's stale-while-revalidate cache of upstream `tools/list` is keyed by principal + connector (definitions only, never tokens).
+Status: WP-K done 2026-11-30 (this file, `docs/phase4-plan.md`, `docs/phase4-api.md`, `docs/plan.md`, `CLAUDE.md`); WP-1, WP-2, V1 and V2 done 2026-11-30 (commits 4a11921, 2ec0077, 3acf092, a066585). The review-fix round (hardening, a Bifrost filter proxy, a shared server package) and WP-3 are done 2026-11-30 (commit 35df508; checked end to end on a scratch stack). WP-4 and WP-5 are done: built 2026-11-30 (commits 2230318, 8dcfa5a), deployed with WP-2 and WP-3 on the home server and checked on the Pixel 8 2026-12-01 (`docs/phase4-notes.md`); the second-person checks wait for a second person. WP-6 and WP-8 were planned together and built 2026-12-02, then checked on the workstation dev stack with the 6a (`docs/phase4-notes.md`): Constellation goes in read-only, the read-back templates leave phase 4, and the authorization server redirects straight to the app (`docs/phase4-plan.md` §2). Deployed on the home server and checked on the Pixel 8 with the first Play build 2026-12-04 (`docs/phase4-notes.md`). 2026-12-05: Constellation became find-and-summarize with a summarizer service (`docs/phase4-plan.md` §2); WP-S (the summarizer) was built 2026-12-05 and merged, not yet deployed; WP-7 (the files tools and the Constellation client) was built 2026-12-05 on `feat/phase4-wp7-files-tools`, not yet deployed or checked on the device. Drafted 2026-10-31. Builds on phase 3.5 (`docs/phase3.5-plan.md`): MCP `buildServer(principal)` builds a per-principal `capability://index`; upstream connector capabilities (Constellation) come from the accounts catalog; the MCP server's stale-while-revalidate cache of upstream `tools/list` is keyed by principal + connector (definitions only, never tokens).
 
 ## Context
 
@@ -146,11 +146,38 @@ Sonnet implementor. Read-back templates were dropped from this WP on 2026-12-02 
 ### WP-9 — Second person (user-driven)
 - Identity provider binding, their sign-in, connections, a grant or two; a week of use. Notes in `docs/phase4-notes.md`.
 
+### WP-10 — App: open or share a found file in Claude (after WP-7; added 2026-12-05)
+Sonnet implementor. Design: `docs/phase4-plan.md` §2 (the 2026-12-05 row), §5 "Constellation", §6, §7. Result shapes: `docs/phase4-api.md` §5 (`{ share, host?, path }`).
+- **Session file list:** the tool loop records every `{ share, host?, path }` (and the summary, when there is one) that `files_search` and `files_summarize` return during the session, and clears the list when the session ends.
+- **Targets table:** one entry per target: an id, a spoken label, an Open launch and a Share launch, each optional. For `claude`:
+  - Open: `https://claude.ai/new?q=<prompt>`, aimed at package `com.anthropic.claude`; the browser when that package doesn't resolve.
+  - Share: `ACTION_SEND` with `text/plain` to the same package; the system chooser when it doesn't resolve.
+- **Phone tools** `open_file_in({ share, host?, path, target })` and `share_file_with({ share, host?, path, target })`:
+  - `target` is an enum of the targets that support that action.
+  - The file must match an entry in the session list exactly. If not, an error tells the model to search first. An unknown target gets an error that lists the supported ones.
+  - Policy: Report ("Opening it in Claude"), no confirmation.
+  - Launch only while the panel is visible. On a locked phone, ask for the keyguard to be dismissed first.
+  - Both tools go in the `files` capability, as local tools, so they're offered whenever the files tools are.
+- **Prompt template** (phone code, never model text): for example, "Using Constellation, open the file `<path>` in the share `<share>` on host `<host>`.", with the host clause left out when there is no host. A link with control characters or line breaks is refused. URL-encode `q` and cap the prompt well under the roughly 14,000-character limit Anthropic documents for desktop.
+- **Panel:** a files pill on answers that used a files tool, expanding to the file list, with Open and Share pills per target (§6).
+- **Tests:**
+  - template building: quoting, host present and absent, control characters refused, encoding
+  - a file not in the session list is refused
+  - an unknown target gets an error
+  - the fallbacks are chosen when the package doesn't resolve (fake package manager)
+  - pills per target
+  - the list is cleared at session end
+- **On device:**
+  - both launches, by voice and by pill
+  - the Claude app disabled: the browser and the chooser
+  - the phone locked
+  - recheck the undocumented link and share behavior after Claude app updates
+
 ## Order and parallelism
 
 ```
 WP-K ─┬─ WP-1 ─ (V1) ─ WP-2 ─ WP-3 ─┬─ WP-4
-      │                             └─ (V3) ─ WP-6 ─ WP-S ─ WP-7
+      │                             └─ (V3) ─ WP-6 ─ WP-S ─ WP-7 ─ WP-10
       └─ WP-5 (UI against contract) · WP-8 (against contract)
                                                    └─ WP-9
 ```
@@ -165,4 +192,5 @@ Deploy and check on the home server after WP-2, WP-3 (then the env-key removal c
 - WP-6/8: connect Constellation from the phone; the row shows Connected; Disconnect revokes upstream. Replay a used `state` → rejected.
 - WP-S: a summarize request from the MCP container shows spend on the asking person's VK in Bifrost; a request over the limits is refused before any model call.
 - WP-7: "which file has the shopping list?" answers with share, path and a short summary, without file text in the gateway's body log; a search across all shares in one call; a later phone call asks first (outside content); revoke in Asterism → spoken reconnect message and row shows Needs reconnect (if Asterism's revocation leaves the refresh token valid, the forced refresh keeps the row active: record which).
+- WP-10: "open the shopping list in Claude" opens a new Claude chat with the file's share, host and path filled in and not sent; Claude reads it through its own Constellation connector; the Share pill opens the "Send to" sheet; a made-up path is refused.
 - Before each commit: diff check for hosts, IPs, domains, real IDs (CLAUDE.md).

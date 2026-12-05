@@ -42,12 +42,11 @@ describe("OAuthConnections.resolve", () => {
     assert.equal(entry?.accessToken, "access-1");
     assert.equal(entry?.auth, "oauth_mcp");
     assert.equal(entry?.upstreamUrl, UPSTREAM);
-    assert.equal(entry?.capability.id, "files");
+    assert.equal(entry?.capability, undefined, "an adapter has no capability");
     assert.deepEqual(Object.keys(entry?.tools ?? {}).sort(), [
       "file_info",
       "find_files",
       "grep_files",
-      "list_directory",
       "list_shares",
       "read_file",
     ]);
@@ -239,6 +238,102 @@ describe("OAuthConnections.resolve", () => {
     await resolve(connections);
     for (const secret of ["access-1", "refresh-1", "access-2", "refresh-2"])
       assert.ok(!logs.join("").includes(secret));
+  });
+});
+
+describe("OAuthConnections.needsReconnect", () => {
+  const report = (connections: OAuthConnections) =>
+    connections.needsReconnect(ME, "constellation");
+
+  test("a refresh that succeeds stores the new tokens and keeps the connection active, even for a fresh token", async () => {
+    const { store, provider, connections } = setup();
+    store.addConnection(ME, "constellation");
+    assert.equal(await report(connections), "active");
+    assert.equal(provider.refreshes.length, 1);
+    assert.equal(store.connections[0]?.status, "active");
+    assert.equal(store.connections[0]?.accessToken, "access-2");
+  });
+
+  test("invalid_grant marks the connection needs_reconnect and logs it", async () => {
+    const { store, provider, connections } = setup();
+    store.addConnection(ME, "constellation");
+    provider.refreshResult = () =>
+      Promise.reject(new RefreshRejected("invalid_grant"));
+    assert.equal(await report(connections), "needs_reconnect");
+    assert.equal(store.connections[0]?.status, "needs_reconnect");
+    assert.match(logs.join(""), /oauth_needs_reconnect/);
+  });
+
+  test("any other failure changes nothing", async () => {
+    const { store, provider, connections } = setup();
+    store.addConnection(ME, "constellation");
+    provider.refreshResult = () =>
+      Promise.reject(new DOMException("timed out", "TimeoutError"));
+    assert.equal(await report(connections), "active");
+    assert.equal(store.connections[0]?.status, "active");
+    assert.equal(store.connections[0]?.accessToken, "access-1");
+  });
+
+  test("no connection: nothing happens and nothing is refreshed", async () => {
+    const { provider, connections } = setup();
+    assert.equal(await report(connections), "needs_reconnect");
+    assert.equal(provider.refreshes.length, 0);
+  });
+
+  test("an already dead connection is left alone", async () => {
+    const { store, provider, connections } = setup();
+    store.addConnection(ME, "constellation", { status: "needs_reconnect" });
+    assert.equal(await report(connections), "needs_reconnect");
+    assert.equal(provider.refreshes.length, 0);
+    assert.equal(store.connections[0]?.status, "needs_reconnect");
+  });
+
+  test("no refresh token to try: the connection needs reconnecting", async () => {
+    const { store, provider, connections } = setup();
+    store.addConnection(ME, "constellation", { refreshToken: undefined });
+    assert.equal(await report(connections), "needs_reconnect");
+    assert.equal(provider.refreshes.length, 0);
+    assert.equal(store.connections[0]?.status, "needs_reconnect");
+  });
+
+  test("running while a resolve's refresh is in flight waits for it, then forces a second refresh with the rotated token", async () => {
+    const { store, provider, connections } = setup();
+    store.addConnection(ME, "constellation", {
+      accessTokenExpiresAt: new Date(NOW + 1_000),
+    });
+    const release = Promise.withResolvers<void>();
+    let call = 0;
+    provider.refreshResult = async () => {
+      call++;
+      if (call === 1) await release.promise;
+      return {
+        accessToken: `access-${call + 1}`,
+        refreshToken: `refresh-${call + 1}`,
+        scope: undefined,
+        expiresAt: new Date(NOW + 3_600_000),
+      };
+    };
+    const resolving = resolve(connections);
+    await new Promise((r) => setTimeout(r, 10));
+    const reporting = report(connections);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(provider.refreshes.length, 1, "the report waits for the lock");
+    release.resolve();
+    assert.equal((await resolving)?.accessToken, "access-2");
+    assert.equal(await reporting, "active");
+    assert.equal(provider.refreshes.length, 2);
+    assert.equal(provider.refreshes[1]?.refreshToken, "refresh-2");
+    assert.equal(store.connections[0]?.status, "active");
+    assert.equal(store.connections[0]?.accessToken, "access-3");
+    assert.equal(store.lockCount, 2);
+  });
+
+  test("never logs a token", async () => {
+    const { store, connections } = setup();
+    store.addConnection(ME, "constellation");
+    assert.equal(await report(connections), "active");
+    assert.ok(!logs.join("").includes("access-"));
+    assert.ok(!logs.join("").includes("refresh-"));
   });
 });
 

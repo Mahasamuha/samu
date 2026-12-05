@@ -21,6 +21,16 @@
       ]
     },
     {
+      "id": "files",
+      "title": "Files",
+      "description": "Find where a file is in the user's own file shares, by name or by text inside it, and tell the user which share and file it is. Not for the web.",
+      "load": "lazy",
+      "tools": [
+        { "name": "files_search", "where": "remote" },
+        { "name": "files_summarize", "where": "remote", "required": false }
+      ]
+    },
+    {
       "id": "music",
       "title": "Music",
       "description": "Play music from the user's library and control playback.",

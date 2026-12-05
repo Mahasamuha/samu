@@ -15,7 +15,12 @@ import { z } from "zod";
 import { search } from "./brave.js";
 import { buildIndex, type CapabilityCatalog } from "./capabilities.js";
 import type { Config } from "./config.js";
-import type { CredentialSource } from "./credentials.js";
+import {
+  apiKeyFields,
+  oauthConnection,
+  type CredentialSource,
+} from "./credentials.js";
+import { filesSearch, filesSummarize, type FilesContext } from "./files.js";
 import { musicFind, type PlexFields } from "./plex.js";
 import { weather } from "./weather.js";
 
@@ -24,6 +29,8 @@ export const TOOL_CONNECTORS: Readonly<Record<string, string>> = {
   web_search: "brave",
   get_weather: "pirate_weather",
   music_find: "plex",
+  files_search: "constellation",
+  files_summarize: "constellation",
 };
 
 /** The caller of one request, as proven by its internal token. */
@@ -37,6 +44,12 @@ export interface ServerDeps {
   /** Verifies the internal token on every request (docs/phase4-api.md §3.3). */
   verifier: { verify(authorization: string | undefined): Promise<Identity> };
   credentials: CredentialSource;
+  /** Replaces `fetch` for the summarizer and the upstream Constellation (tests). */
+  fetchFn?: typeof fetch;
+  /** Replaces the 5 s per upstream call (tests). */
+  upstreamTimeoutMs?: number;
+  /** Replaces the 25 s total budget of a files tool call (tests). */
+  totalBudgetMs?: number;
 }
 
 /**
@@ -94,26 +107,60 @@ export function createHandlers(
     });
 
     let registered = 0;
-    const brave = credentials[TOOL_CONNECTORS.web_search as string];
-    if (brave?.fields.apiKey) {
-      registerSearch(server, config, brave.fields.apiKey);
+    const brave = apiKeyFields(
+      credentials[TOOL_CONNECTORS.web_search as string],
+    );
+    if (brave?.apiKey) {
+      registerSearch(server, config, brave.apiKey);
       registered++;
     }
-    const weatherKey =
-      credentials[TOOL_CONNECTORS.get_weather as string]?.fields.apiKey;
+    const weatherKey = apiKeyFields(
+      credentials[TOOL_CONNECTORS.get_weather as string],
+    )?.apiKey;
     if (weatherKey) {
       registerWeather(server, config, weatherKey);
       registered++;
     }
-    const plex = credentials[TOOL_CONNECTORS.music_find as string];
-    if (plex?.fields.token && plex.fields.url) {
+    const plex = apiKeyFields(
+      credentials[TOOL_CONNECTORS.music_find as string],
+    );
+    if (plex?.token && plex.url) {
       registerMusic(server, {
-        token: plex.fields.token,
-        url: plex.fields.url,
-        tlsName: plex.fields.tlsName,
-        musicSection: plex.fields.musicSection,
+        token: plex.token,
+        url: plex.url,
+        tlsName: plex.tlsName,
+        musicSection: plex.musicSection,
       });
       registered++;
+    }
+    const constellation = oauthConnection(
+      credentials[TOOL_CONNECTORS.files_search as string],
+    );
+    if (constellation) {
+      const files: FilesContext = {
+        config,
+        credential: constellation,
+        authorization: principal.authorization,
+        credentials: deps.credentials,
+        fetchFn: deps.fetchFn,
+        upstreamTimeoutMs: deps.upstreamTimeoutMs,
+        totalBudgetMs: deps.totalBudgetMs,
+        resolveCredential: async () =>
+          oauthConnection(
+            (
+              await deps.credentials.resolve(principal.authorization, [
+                TOOL_CONNECTORS.files_search as string,
+              ])
+            )[TOOL_CONNECTORS.files_search as string],
+          ),
+      };
+      registerFilesSearch(server, files);
+      registered++;
+      // Summaries are optional: without a summarizer the model gets share-and-path links only.
+      if (config.summarizer) {
+        registerFilesSummarize(server, files);
+        registered++;
+      }
     }
 
     // The SDK answers tools/list ("Method not found") and builds the index only once some tool has been registered.
@@ -328,6 +375,88 @@ function registerMusic(server: McpServer, plex: PlexFields): void {
         kind,
         status: result.status,
         ms: Math.round(performance.now() - started),
+      });
+      return { content: [{ type: "text", text: JSON.stringify(result) }] };
+    },
+  );
+}
+
+function registerFilesSearch(server: McpServer, files: FilesContext): void {
+  const { filesMaxResults } = files.config;
+  server.registerTool(
+    "files_search",
+    {
+      title: "Find files",
+      description:
+        "Find files in the user's own file shares by name or by text inside them, across all their shares in one call. " +
+        `Returns up to ${filesMaxResults} matches as share and path, the first found and in no particular order (not ranked). ` +
+        "When truncated is true there are more: use a narrower pattern or name the shares. " +
+        "by name: pattern is a glob over file names, such as *.pdf or boiler*. " +
+        "by content: pattern is a literal string, case-sensitive; it finds files that contain it, and no file text comes back. " +
+        "Tell the user where a file is as its share and file name.",
+      inputSchema: {
+        pattern: z
+          .string()
+          .min(1)
+          .max(200)
+          .describe("A name glob (by name) or a literal string (by content)."),
+        by: z
+          .enum(["name", "content"])
+          .describe("Search file names or file contents."),
+        shares: z
+          .array(z.string().min(1))
+          .max(50)
+          .optional()
+          .describe("Only these shares. Omit to search all of them."),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async (args) => {
+      const result = await filesSearch(files, args);
+      return { content: [{ type: "text", text: JSON.stringify(result) }] };
+    },
+  );
+}
+
+function registerFilesSummarize(server: McpServer, files: FilesContext): void {
+  const { filesMaxDocuments } = files.config;
+  server.registerTool(
+    "files_summarize",
+    {
+      title: "Summarize files",
+      description:
+        `Summarize up to ${filesMaxDocuments} files, given as share and path from files_search. ` +
+        "Returns a short summary of each from the start of the file, with its share and path; truncated means the file goes on past what was summarized. " +
+        "Files that aren't text, empty files and directories come back in skipped with a reason. " +
+        "Pass question when the user is looking for something specific in the files.",
+      inputSchema: {
+        files: z
+          .array(
+            z.object({
+              share: z.string().min(1),
+              host: z
+                .string()
+                .min(1)
+                .max(255)
+                .optional()
+                .describe("The host files_search gave with the share, if any."),
+              path: z.string().min(1).max(1024),
+            }),
+          )
+          .min(1)
+          .describe("The files to summarize, as found by files_search."),
+        question: z
+          .string()
+          .max(500)
+          .optional()
+          .describe("What the user wants to know about the files."),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ files: requested, question }) => {
+      const result = await filesSummarize(files, {
+        files: requested,
+        question: question?.trim() || undefined,
       });
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
     },
