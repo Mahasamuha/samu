@@ -5,6 +5,31 @@ export interface ApiKeyCredential {
   fields: Record<string, string>;
 }
 
+/** An OAuth connection accounts resolved for the caller: a live access token for the upstream MCP server. A secret. */
+export interface OAuthCredential {
+  accessToken: string;
+  /** The upstream MCP URL; https only. */
+  upstreamUrl: string;
+  /** Names of the upstream tools this server may call (the catalog's allowlist). */
+  tools: readonly string[];
+}
+
+export type Credential = ApiKeyCredential | OAuthCredential;
+
+/** The fields of an API-key credential; undefined for anything else (absent, or an OAuth connection). */
+export function apiKeyFields(
+  credential: Credential | undefined,
+): Record<string, string> | undefined {
+  return credential && "fields" in credential ? credential.fields : undefined;
+}
+
+/** The OAuth connection; undefined for anything else. */
+export function oauthConnection(
+  credential: Credential | undefined,
+): OAuthCredential | undefined {
+  return credential && "accessToken" in credential ? credential : undefined;
+}
+
 /** Where the server gets the caller's credentials from. An interface so the server can be tested without accounts. */
 export interface CredentialSource {
   /**
@@ -16,7 +41,13 @@ export interface CredentialSource {
   resolve(
     authorization: string,
     connectors?: readonly string[],
-  ): Promise<Record<string, ApiKeyCredential>>;
+  ): Promise<Record<string, Credential>>;
+
+  /**
+   * Tells accounts an OAuth upstream rejected the caller's token, so it can refresh once and mark the connection
+   * `needs_reconnect` if that fails (docs/phase4-api.md §3.2). Never throws: the tool answers the same way either way.
+   */
+  markNeedsReconnect(authorization: string, connector: string): Promise<void>;
 }
 
 export interface AccountsCredentialsOptions {
@@ -34,7 +65,7 @@ export class AccountsCredentials implements CredentialSource {
   async resolve(
     authorization: string,
     connectors?: readonly string[],
-  ): Promise<Record<string, ApiKeyCredential>> {
+  ): Promise<Record<string, Credential>> {
     const response = await requestAccounts(
       this.options,
       "POST",
@@ -52,16 +83,57 @@ export class AccountsCredentials implements CredentialSource {
       log("accounts_bad_resolve_response");
       throw accountsUnavailable();
     }
-    const credentials: Record<string, ApiKeyCredential> = {};
+    const credentials: Record<string, Credential> = {};
     for (const [connector, entry] of Object.entries(body.resolved)) {
-      const resolved = entry as { auth?: unknown; fields?: unknown };
-      if (resolved.auth !== "api_key") continue;
-      if (typeof resolved.fields !== "object" || resolved.fields === null)
-        continue;
-      credentials[connector] = {
-        fields: resolved.fields as Record<string, string>,
-      };
+      const credential = parseEntry(entry);
+      if (credential) credentials[connector] = credential;
     }
     return credentials;
   }
+
+  async markNeedsReconnect(
+    authorization: string,
+    connector: string,
+  ): Promise<void> {
+    try {
+      const response = await requestAccounts(
+        this.options,
+        "POST",
+        `/internal/connections/${encodeURIComponent(connector)}/needs-reconnect`,
+        { authorization },
+      );
+      await response.body?.cancel();
+      if (!response.ok)
+        log("accounts_rejected_needs_reconnect", {
+          connector,
+          status: response.status,
+        });
+    } catch {
+      // requestAccounts already logged the unreachable service; the caller's answer doesn't depend on this.
+    }
+  }
+}
+
+/** One resolve entry: an API key with string fields, or an OAuth connection with an https upstream. Anything else is dropped. */
+function parseEntry(entry: unknown): Credential | undefined {
+  const resolved = entry as Record<string, unknown> | null;
+  if (typeof resolved !== "object" || resolved === null) return undefined;
+  if (resolved.auth === "api_key") {
+    const { fields } = resolved;
+    if (typeof fields !== "object" || fields === null) return undefined;
+    return { fields: fields as Record<string, string> };
+  }
+  if (resolved.auth === "oauth_mcp") {
+    const { accessToken, upstreamUrl, tools } = resolved;
+    if (typeof accessToken !== "string" || accessToken === "") return undefined;
+    if (typeof upstreamUrl !== "string" || !isHttps(upstreamUrl))
+      return undefined;
+    if (typeof tools !== "object" || tools === null) return undefined;
+    return { accessToken, upstreamUrl, tools: Object.keys(tools) };
+  }
+  return undefined;
+}
+
+function isHttps(value: string): boolean {
+  return URL.canParse(value) && new URL(value).protocol === "https:";
 }

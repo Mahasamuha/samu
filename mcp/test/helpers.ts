@@ -1,6 +1,6 @@
 import { afterEach, mock } from "node:test";
 import type { Config } from "../src/config.js";
-import type { ApiKeyCredential, CredentialSource } from "../src/credentials.js";
+import type { Credential, CredentialSource } from "../src/credentials.js";
 
 // Stubs made with the global mock are undone after every test in the importing file.
 afterEach(() => mock.restoreAll());
@@ -18,6 +18,10 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     searchMaxPages: 3,
     weatherUnits: "us",
     maxBodyBytes: 64 * 1024,
+    filesMaxResults: 20,
+    filesMaxDocuments: 5,
+    filesMaxDocumentBytes: 16_384,
+    summarizer: undefined,
     ...overrides,
   };
 }
@@ -60,7 +64,7 @@ export function stubFetch(route: (url: URL) => Reply): FetchCall[] {
 }
 
 /** Credentials by connector id, as accounts would resolve them for the caller under test. */
-export type FakeCredentials = Record<string, ApiKeyCredential>;
+export type FakeCredentials = Record<string, Credential>;
 
 export const ALL_KEYS: FakeCredentials = {
   brave: { fields: { apiKey: FAKE_KEY } },
@@ -79,13 +83,21 @@ export function fakeCredentials(
     authorization: string;
     connectors: readonly string[] | undefined;
   }>;
+  /** The connectors reported as needing a reconnect, with the authorization presented. */
+  reconnects: Array<{ authorization: string; connector: string }>;
 } {
   const requests: Array<{
     authorization: string;
     connectors: readonly string[] | undefined;
   }> = [];
+  const reconnects: Array<{ authorization: string; connector: string }> = [];
   return {
     requests,
+    reconnects,
+    markNeedsReconnect: (authorization, connector) => {
+      reconnects.push({ authorization, connector });
+      return Promise.resolve();
+    },
     resolve: (authorization, connectors) => {
       requests.push({ authorization, connectors });
       return Promise.resolve(

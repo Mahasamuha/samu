@@ -66,16 +66,95 @@ describe("AccountsCredentials", () => {
     assert.equal(calls[0]?.init.body, "{}");
   });
 
-  test("keeps only API-key entries (OAuth connectors are not this server's yet)", async () => {
+  test("reads OAuth entries next to API keys: token, https upstream and the allowlisted tool names", async () => {
     const { credentials } = client(() =>
       resolved({
         resolved: {
-          constellation: { auth: "oauth_mcp", accessToken: SECRET },
+          brave: { auth: "api_key", fields: { apiKey: SECRET } },
+          constellation: {
+            credentialId: "c2",
+            auth: "oauth_mcp",
+            accessToken: SECRET,
+            upstreamUrl: "https://files.example.invalid/mcp",
+            tools: {
+              list_shares: { readOnlyHint: true },
+              find_files: { readOnlyHint: true },
+            },
+          },
+        },
+      }),
+    );
+    assert.deepEqual(await credentials.resolve("Bearer x"), {
+      brave: { fields: { apiKey: SECRET } },
+      constellation: {
+        accessToken: SECRET,
+        upstreamUrl: "https://files.example.invalid/mcp",
+        tools: ["list_shares", "find_files"],
+      },
+    });
+  });
+
+  test("drops malformed entries and an OAuth upstream that isn't https", async () => {
+    const { credentials } = client(() =>
+      resolved({
+        resolved: {
           weird: { auth: "api_key" },
+          plain: {
+            auth: "oauth_mcp",
+            accessToken: SECRET,
+            upstreamUrl: "http://files.example.invalid/mcp",
+            tools: {},
+          },
+          garbage: {
+            auth: "oauth_mcp",
+            accessToken: SECRET,
+            upstreamUrl: "not a url",
+            tools: {},
+          },
+          notoken: {
+            auth: "oauth_mcp",
+            upstreamUrl: "https://files.example.invalid/mcp",
+            tools: {},
+          },
+          notools: {
+            auth: "oauth_mcp",
+            accessToken: SECRET,
+            upstreamUrl: "https://files.example.invalid/mcp",
+          },
+          unknown: { auth: "something" },
+          nothing: null,
         },
       }),
     );
     assert.deepEqual(await credentials.resolve("Bearer x"), {});
+  });
+
+  test("markNeedsReconnect posts with both tokens and no body", async () => {
+    const { calls, credentials } = client(
+      () => new Response(null, { status: 204 }),
+    );
+    await credentials.markNeedsReconnect("Bearer internal", "constellation");
+    assert.equal(
+      calls[0]?.url,
+      "http://accounts.invalid:8080/internal/connections/constellation/needs-reconnect",
+    );
+    assert.equal(calls[0]?.init.method, "POST");
+    assert.deepEqual(calls[0]?.init.headers, {
+      [SERVICE_TOKEN_HEADER]: "service-token",
+      authorization: "Bearer internal",
+    });
+    assert.equal(calls[0]?.init.body, undefined);
+  });
+
+  test("markNeedsReconnect never throws: a refusal or an unreachable accounts is only logged", async () => {
+    for (const reply of [
+      new Response(null, { status: 404 }),
+      new Response(null, { status: 503 }),
+      new Error("connect ECONNREFUSED"),
+    ]) {
+      const { credentials } = client(() => reply);
+      await credentials.markNeedsReconnect("Bearer x", "constellation");
+    }
   });
 
   test("any failure is 503 accounts_unavailable, and no log line carries a secret or the cause", async () => {
