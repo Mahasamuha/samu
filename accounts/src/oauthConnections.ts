@@ -246,23 +246,32 @@ export class OAuthConnections {
    * when the stored token looks fresh: success keeps the connection active, `invalid_grant` (or no refresh token to
    * try) marks it `needs_reconnect`, and any other failure changes nothing. Marking at once would break a connection
    * whose token a concurrent refresh just rotated. Never throws on upstream trouble.
+   * @returns `needs_reconnect` when the connection is (now) dead or there is none; `active` when the refresh
+   *   worked or failed for any other reason, so the caller may try again.
    */
   async needsReconnect(
     principalId: string,
     connectorId: string,
-  ): Promise<void> {
+  ): Promise<ConnectionStatus> {
     try {
-      await this.deps.store.withConnectionLock(
+      return await this.deps.store.withConnectionLock(
         principalId,
         connectorId,
-        async (tx) => {
+        async (tx): Promise<ConnectionStatus> => {
           const record = await tx.get();
-          if (!record || record.status !== "active") return;
-          await this.refreshLocked(tx, record, principalId, connectorId);
+          if (!record || record.status !== "active") return "needs_reconnect";
+          const refreshed = await this.refreshLocked(
+            tx,
+            record,
+            principalId,
+            connectorId,
+          );
+          return refreshed ? "active" : "needs_reconnect";
         },
       );
     } catch (e) {
       logRefreshFailed(principalId, connectorId, e);
+      return "active";
     }
   }
 

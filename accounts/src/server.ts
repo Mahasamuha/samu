@@ -235,13 +235,11 @@ export const ROUTES: readonly Route[] = [
   {
     key: "POST /internal/connections/{connector}/needs-reconnect",
     auth: "internal",
-    handle: async (context, deps) => {
-      await deps.credentials.needsReconnect(
+    handle: (context, deps) =>
+      deps.credentials.needsReconnect(
         context.principal.id,
         context.params.connector as string,
-      );
-      return NO_CONTENT;
-    },
+      ),
   },
 ];
 

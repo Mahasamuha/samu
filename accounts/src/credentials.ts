@@ -8,7 +8,11 @@ import {
   type Connector,
   type Field,
 } from "./catalog.js";
-import type { OAuthConnections, ResolvedOAuth } from "./oauthConnections.js";
+import type {
+  ConnectionStatus,
+  OAuthConnections,
+  ResolvedOAuth,
+} from "./oauthConnections.js";
 import {
   resolveCredential,
   type Candidate,
@@ -325,11 +329,13 @@ export class CredentialService {
   async needsReconnect(
     principalId: string,
     connectorId: string,
-  ): Promise<void> {
+  ): Promise<{ status: ConnectionStatus }> {
     const connector = requireConnector(connectorId);
     if (connector.auth.kind !== "oauth_mcp")
       throw new HttpError(404, "No connection", {}, "no_credential");
-    await this.deps.oauth.needsReconnect(principalId, connector.id);
+    return {
+      status: await this.deps.oauth.needsReconnect(principalId, connector.id),
+    };
   }
 
   /** The configured upstream URL of an OAuth connector; undefined for any other or an unconfigured one. */

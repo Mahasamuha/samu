@@ -553,7 +553,9 @@ describe("CredentialService with OAuth connections", () => {
   test("needsReconnect: an OAuth connector forces one refresh", async () => {
     const { service, oauthStore, provider } = withConstellation();
     oauthStore.addConnection(ME, "constellation");
-    await service.needsReconnect(ME, "constellation");
+    assert.deepEqual(await service.needsReconnect(ME, "constellation"), {
+      status: "active",
+    });
     assert.equal(provider.refreshes.length, 1);
   });
 

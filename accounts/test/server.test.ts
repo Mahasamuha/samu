@@ -137,7 +137,7 @@ describe("server", () => {
             ? Promise.reject(
                 new HttpError(404, "No connection", {}, "no_credential"),
               )
-            : Promise.resolve();
+            : Promise.resolve({ status: "needs_reconnect" as const });
         },
       },
       connect: {
@@ -608,13 +608,14 @@ describe("server", () => {
     assert.equal(res.status, 401);
   });
 
-  test("needs-reconnect answers 204 for the MCP caller and passes the principal and connector on", async () => {
+  test("needs-reconnect answers 200 with the status for the MCP caller and passes the principal and connector on", async () => {
     calls.length = 0;
     const res = await request(
       "/internal/connections/constellation/needs-reconnect",
       { method: "POST", token: MCP, auth: INTERNAL },
     );
-    assert.equal(res.status, 204);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { status: "needs_reconnect" });
     assert.deepEqual(calls, ["needs-reconnect id-of-sub-1 constellation"]);
   });
 
