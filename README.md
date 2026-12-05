@@ -41,6 +41,7 @@ phone ──HTTPS + token──▶ auth gateway ──┬─ /v1/responses ─�
 - **Bifrost** ([getbifrost.ai](https://www.getbifrost.ai)). An LLM gateway on the private network that holds the provider keys and enforces a monthly budget and a model allowlist per person. The gateway reaches it through a small filter proxy that passes only model requests.
 - **Accounts service** (`accounts/`, TypeScript, Postgres). Private. It knows each person, stores their API keys encrypted and write-only, and manages their Bifrost virtual key.
 - **MCP server** (`mcp/`, TypeScript). Stateless remote tools, reached only through the gateway. It fetches each person's keys from the accounts service per request and lists only the tools that person has a key for: `web_search`, `get_weather`, and `music_find`, which looks up exact names in the Plex music library for the phone's music tool (the model never calls it directly).
+- **Summarizer** (`summarizer/`, TypeScript). Optional and off by default (a compose profile). Summarizes file text for the MCP server using the asking person's own virtual key. Built, but the MCP server doesn't call it yet.
 - **Music player.** Symfonium (a paid Android player, not part of this repo) plays the library from the Plex server. Samu drives it through its broadcast API on the phone, so music works on any network; casting to a speaker needs home Wi-Fi.
 - **Skills** (`skills/`). Short instruction bundles in the `SKILL.md` format that teach the model each task, such as calling or navigation. They're bundled into the app.
 
@@ -62,8 +63,9 @@ app/       Android app (Gradle, Kotlin DSL)
 gateway/   Auth gateway (Node, pnpm)
 mcp/       MCP server for remote tools (Node, pnpm)
 accounts/  Accounts service: people, stored credentials, grants (Node, pnpm, Postgres)
-server-kit/  Shared server code for gateway, mcp and accounts (token verifier, errors, HTTP and config helpers)
-deploy/    Docker Compose for the gateway, Bifrost, the MCP server, accounts and Postgres; env templates
+summarizer/  Optional summarizer service for file content (Node, pnpm)
+server-kit/  Shared server code for gateway, mcp, accounts and summarizer (token verifier, errors, HTTP and config helpers)
+deploy/    Docker Compose for the gateway, Bifrost, the MCP server, accounts and Postgres (and the optional summarizer); env templates
 skills/    SKILL.md instruction bundles
 capabilities/  Capability manifest that groups tools (phase 3.5)
 docs/      The plan, identity provider setup, and findings from each phase
@@ -74,7 +76,7 @@ Each directory builds on its own; there's no monorepo tooling.
 ## Setting it up
 
 1. **Identity provider.** Create a public OAuth client with PKCE and its own audience. The steps for Authentik are in [`docs/authentik-setup.md`](docs/authentik-setup.md).
-2. **Server.** The gateway, MCP server and accounts images are published to Docker Hub (`mahasamuha/samu-gateway`, `mahasamuha/samu-mcp`, `mahasamuha/samu-accounts`) by GitHub Actions. On the server you need only `deploy/` and its env files. Then run `docker compose pull && docker compose up -d` behind a reverse proxy. The details, including Bifrost's configuration and budget, are in [`deploy/README.md`](deploy/README.md).
+2. **Server.** The gateway, MCP server and accounts images are published to Docker Hub (`mahasamuha/samu-gateway`, `mahasamuha/samu-mcp`, `mahasamuha/samu-accounts`, and `mahasamuha/samu-summarizer` if you enable it) by GitHub Actions. On the server you need only `deploy/` and its env files. Then run `docker compose pull && docker compose up -d` behind a reverse proxy. The details, including Bifrost's configuration and budget, are in [`deploy/README.md`](deploy/README.md).
 3. **App.** Copy `app/config.example.properties` to `app/config.local.properties`, fill in the issuer and client ID, then build with `./gradlew assembleDebug` in `app/` and install with `adb install`. Open Samu, enter the gateway URL on its setup screen, sign in, set it as the digital assistant, and grant the permissions on its setup screen. The setup screen is also where you set home and work addresses, pick a voice, and allow local network access for speakers.
 4. **Music (optional).** Install Symfonium and sign it in to your Plex server. For the library lookup, store the Plex token, URL and certificate name as a credential in the accounts service with the seed's connectors import (`seedOwner --only connectors`, see [`deploy/README.md`](deploy/README.md)); it reads them once, so remove any `PLEX_*` lines from `deploy/.env` afterwards. Without the credential, names go to Symfonium as spoken.
 
@@ -82,4 +84,4 @@ Real hosts, keys and IDs live only in gitignored files (`.env`, `deploy/local/`,
 
 ## Status
 
-Phases 1–3 of the plan are done: invocation, the voice round trip, and tools and skills, including the MCP server. Since then: navigation, timers and alarms, and music. The server side is deployed, and Samu is in daily use. Phase 4, principals, credentials and connectors (a second person with their own keys and connected accounts), is in progress; the accounts service, per-person virtual keys and stored API keys are built. Phase 5, sending on-screen context to the model, waits until there's a real need for it. Findings from each phase are in `docs/phase*-notes.md`.
+Phases 1–3 of the plan are done: invocation, the voice round trip, and tools and skills, including the MCP server. Since then: navigation, timers and alarms, and music. The server side is deployed, and Samu is in daily use. Phase 4, principals, credentials and connectors (a second person with their own keys and connected accounts), is in progress; the accounts service, per-person virtual keys, stored API keys, grants, the OAuth connect flow (Constellation) and the optional summarizer service are built, and the MCP server's file tools are next. Phase 5, sending on-screen context to the model, waits until there's a real need for it. Findings from each phase are in `docs/phase*-notes.md`.
