@@ -9,7 +9,7 @@ interface Entry {
 
 export interface InternalTokenOptions {
   accounts: AccountsClient;
-  /** How long before the token's own expiry it stops being used. Default 10 s (docs/phase4-api.md §3.3). */
+  /** How long before the token's own expiry it stops being used. Default 45 s, so MCP always gets a token with time for an upstream fetch and a summarizer call (docs/phase4-api.md §3.3). */
   marginMs?: number;
   now?: () => number;
 }
@@ -26,7 +26,7 @@ export class InternalTokens {
   private readonly now: () => number;
 
   constructor(private readonly options: InternalTokenOptions) {
-    this.marginMs = options.marginMs ?? 10_000;
+    this.marginMs = options.marginMs ?? 45_000;
     this.now = options.now ?? Date.now;
   }
 

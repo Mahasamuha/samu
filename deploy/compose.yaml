@@ -1,5 +1,5 @@
-# Auth gateway + Bifrost (behind a route-filtering proxy) + MCP server + accounts service + its Postgres. Real values live in deploy/local/ and
-# deploy/.env (both gitignored); see README.md for setup. The gateway, MCP and accounts images are pulled from Docker Hub (published by
+# Auth gateway + Bifrost (behind a route-filtering proxy) + MCP server + summarizer + accounts service + its Postgres. Real values live in deploy/local/ and
+# deploy/.env (both gitignored); see README.md for setup. The gateway, MCP, summarizer and accounts images are pulled from Docker Hub (published by
 # .github/workflows/images.yml); compose.build.yaml builds them from source instead, for development.
 name: assistant
 
@@ -63,12 +63,43 @@ services:
       PORT: "8080"
     mem_limit: 256m
     pids_limit: 128
+    # `summarize` is only so MCP can call the summarizer; the summarizer is not on `resolve`, so it can't call MCP back.
     networks:
       - tools
       - resolve
+      - summarize
 
-  # Principals, encrypted credentials and grants (docs/phase4-plan.md). Reachable only from the gateway (control)
-  # and the MCP server (resolve), each with its own service token; talks to Bifrost's admin API over llm and to
+  # Summaries of file content for the MCP server (docs/phase4-api.md §3a). Called only by the MCP server, with its own
+  # service token and the person's internal token; looks up that person's virtual key at accounts and calls Bifrost
+  # through the filter, so each summary is billed to the person who asked. It sees untrusted file text, so it has no
+  # route to Bifrost's admin API, to the gateway or to Postgres. Three networks, all internal, each with one peer: `summarize`
+  # (MCP calls it), `summarizer-accounts` (accounts) and `summarize-llm` (the filter). It is deliberately not on `resolve`:
+  # MCP accepts any valid internal token, so a summarizer that could reach MCP could replay the token it receives.
+  # No ports, no secrets of its own beyond two service tokens.
+  summarizer:
+    <<: *hardened
+    # Optional: not started unless the `summarizer` profile is on (README, "Enabling the summarizer").
+    profiles: [summarizer]
+    image: mahasamuha/samu-summarizer:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    # summarizer.env holds ACCOUNTS_SUMMARIZER_TOKEN (the same value as in accounts.env), SUMMARIZER_MCP_TOKEN (the same
+    # value as in mcp.env) and SUMMARIZER_MODEL.
+    env_file: local/summarizer.env
+    environment:
+      ACCOUNTS_URL: http://accounts:8080
+      UPSTREAM_URL: http://bifrost-filter:8080
+      PORT: "8080"
+    mem_limit: 256m
+    pids_limit: 128
+    depends_on:
+      - bifrost-filter
+    networks:
+      - summarize
+      - summarizer-accounts
+      - summarize-llm
+
+  # Principals, encrypted credentials and grants (docs/phase4-plan.md). Reachable only from the gateway (control),
+  # the MCP server (resolve) and the summarizer (summarizer-accounts), each with its own service token; talks to Bifrost's admin API over llm and to
   # Postgres over db. No ports.
   accounts:
     <<: *hardened
@@ -93,6 +124,7 @@ services:
     networks:
       - control
       - resolve
+      - summarizer-accounts
       - llm
       - db
 
@@ -154,16 +186,28 @@ services:
     networks:
       - llm-edge
       - llm
+      - summarize-llm
 
 # Separate networks so each container reaches only what it needs: the gateway reaches Bifrost only through the
 # filter (llm-edge); only the filter and accounts are on llm with Bifrost; the MCP server can reach accounts
-# (resolve) but never Bifrost or Postgres; only accounts reaches Postgres.
+# (resolve) but never Bifrost or Postgres; only accounts reaches Postgres. The summarizer shares one network with each
+# peer and no other: MCP (summarize), accounts (summarizer-accounts) and the filter (summarize-llm), so it reaches Bifrost
+# only through the filter and can't reach MCP's port, the gateway or the other services.
 networks:
   llm-edge: {}
   llm: {}
   tools: {}
   control: {}
   resolve: {}
+  # The three summarizer networks are internal: nothing on them needs the internet. The summarizer's only peers are MCP,
+  # accounts and the filter, and the filter reaches Bifrost over `llm`; accounts and MCP keep their egress through
+  # their other networks. So the summarizer has no outbound access at all.
+  summarize:
+    internal: true
+  summarizer-accounts:
+    internal: true
+  summarize-llm:
+    internal: true
   # No outbound access: Postgres never needs it.
   db:
     internal: true

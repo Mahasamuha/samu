@@ -5,9 +5,11 @@ import {
   list,
   positiveNumber,
   required,
+  requiredServiceToken,
   trimTrailingSlash,
   url,
 } from "@samu/server-kit";
+import { CALLERS, type Caller } from "./auth.js";
 
 export interface MasterKey {
   version: number;
@@ -36,9 +38,9 @@ export interface Config {
   /** Old key kept during rotation so rows not yet re-encrypted still decrypt. Its version is the current one minus 1. */
   previousMasterKey: MasterKey | undefined;
   /** Per-caller secrets for `x-samu-service-token`; each caller may only use its own routes. */
-  serviceTokens: {
-    gateway: string;
-    mcp: string;
+  serviceTokens: Record<Exclude<Caller, "summarizer">, string> & {
+    /** Unset when summarization isn't deployed: the summarizer caller then doesn't exist. */
+    summarizer: string | undefined;
   };
   /** Issuer exactly as it appears in the token's `iss` claim. */
   issuerUrl: string;
@@ -59,17 +61,15 @@ export interface Config {
   constellationMcpUrl: string | undefined;
 }
 
-const MIN_SERVICE_TOKEN_LENGTH = 32;
-
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  // identifyCaller checks the gateway token first, so a shared value would give the MCP caller the gateway's routes.
-  if (
-    env.ACCOUNTS_GATEWAY_TOKEN &&
-    env.ACCOUNTS_GATEWAY_TOKEN === env.ACCOUNTS_MCP_TOKEN
-  )
-    throw new ConfigError(
-      "ACCOUNTS_GATEWAY_TOKEN and ACCOUNTS_MCP_TOKEN must differ",
-    );
+  const serviceTokens: Config["serviceTokens"] = {
+    gateway: requiredServiceToken(env, "ACCOUNTS_GATEWAY_TOKEN"),
+    mcp: requiredServiceToken(env, "ACCOUNTS_MCP_TOKEN"),
+    summarizer: env.ACCOUNTS_SUMMARIZER_TOKEN
+      ? requiredServiceToken(env, "ACCOUNTS_SUMMARIZER_TOKEN")
+      : undefined,
+  };
+  checkDistinct(serviceTokens);
   return {
     version: env.SAMU_VERSION || "dev",
     port: integer(env, "PORT", 8080),
@@ -82,10 +82,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       poolMax: positiveInteger(env, "DATABASE_POOL_MAX", 10),
     },
     ...masterKeys(env),
-    serviceTokens: {
-      gateway: serviceToken(env, "ACCOUNTS_GATEWAY_TOKEN"),
-      mcp: serviceToken(env, "ACCOUNTS_MCP_TOKEN"),
-    },
+    serviceTokens,
     issuerUrl: httpsUrl(env, "ISSUER_URL"),
     jwksUrl: env.JWKS_URL ? httpsUrl(env, "JWKS_URL") : undefined,
     audience: required(env, "AUDIENCE"),
@@ -112,13 +109,23 @@ function positiveInteger(
   return value;
 }
 
-function serviceToken(env: NodeJS.ProcessEnv, name: string): string {
-  const value = required(env, name);
-  if (value.length < MIN_SERVICE_TOKEN_LENGTH)
+/**
+ * identifyCaller returns the first caller whose token matches, so a shared value would give a later caller an
+ * earlier one's routes. The error names only the tokens that are set, never their values.
+ */
+function checkDistinct(tokens: Config["serviceTokens"]): void {
+  const set = CALLERS.flatMap((caller) => {
+    const token = tokens[caller];
+    return token === undefined
+      ? []
+      : [{ name: `ACCOUNTS_${caller.toUpperCase()}_TOKEN`, token }];
+  });
+  if (new Set(set.map((entry) => entry.token)).size !== set.length) {
+    const names = set.map((entry) => entry.name);
     throw new ConfigError(
-      `${name} must be at least ${MIN_SERVICE_TOKEN_LENGTH} characters`,
+      `${names.slice(0, -1).join(", ")} and ${names.at(-1)} must differ`,
     );
-  return value;
+  }
 }
 
 /** 32 bytes in padded base64 is always 43 characters plus one "=". */

@@ -5,6 +5,7 @@ import {
   describeFetchError,
   requestAccounts,
   SERVICE_TOKEN_HEADER,
+  tokenMatches,
 } from "../src/accounts.js";
 import { HttpError } from "../src/errors.js";
 import { CONNECTOR_ID_PATTERN, UUID_PATTERN } from "../src/routes.js";
@@ -15,6 +16,28 @@ beforeEach(() => {
   logs = captureLogs();
 });
 afterEach(() => mock.restoreAll());
+
+describe("tokenMatches", () => {
+  test("matches only the exact token", () => {
+    const token = "t".repeat(40);
+    assert.equal(tokenMatches(token, token), true);
+    assert.equal(tokenMatches("t".repeat(39), token), false);
+    assert.equal(tokenMatches("t".repeat(41), token), false);
+    assert.equal(tokenMatches(`${token} `, token), false);
+    assert.equal(tokenMatches("T".repeat(40), token), false);
+    assert.equal(tokenMatches("", token), false);
+  });
+
+  test("a missing header never matches, not even an empty expected token", () => {
+    assert.equal(tokenMatches(undefined, "t".repeat(40)), false);
+    assert.equal(tokenMatches(undefined, ""), false);
+  });
+
+  test("handles non-ASCII tokens", () => {
+    assert.equal(tokenMatches("t\u00e9", "t\u00e9"), true);
+    assert.equal(tokenMatches("t\u00e9", "te"), false);
+  });
+});
 
 describe("describeFetchError", () => {
   test("is the error name plus the cause's code, never the message", () => {

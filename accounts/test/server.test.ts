@@ -16,6 +16,7 @@ import {
 
 const GATEWAY = "g".repeat(40);
 const MCP = "m".repeat(40);
+const SUMMARIZER = "s".repeat(40);
 const VALID = "Bearer valid-user-token";
 const INTERNAL = "Bearer valid-internal-token";
 const GRANT_ID = "6f1c2d3e-0b9e-4a71-8d11-123456789abc";
@@ -30,6 +31,11 @@ function principal(subject: string): Principal {
     lastSeenAt: new Date(),
   };
 }
+
+const CALLERS_OF: Record<string, string[]> = {
+  "GET /internal/summarizer/virtual-key": ["summarizer"],
+  "GET /internal/signing-keys": ["mcp", "summarizer"],
+};
 
 describe("server", () => {
   let dbUp = false;
@@ -62,11 +68,13 @@ describe("server", () => {
   const reasonOf = async (res: Response) =>
     ((await res.json()) as { error: { reason: string } }).error.reason;
 
+  let allDeps: Deps;
+
   before(async () => {
     const deps: Deps = {
       config: {
         version: "1.2.3",
-        serviceTokens: { gateway: GATEWAY, mcp: MCP },
+        serviceTokens: { gateway: GATEWAY, mcp: MCP, summarizer: SUMMARIZER },
       },
       dbHealthy: () => Promise.resolve(dbUp),
       verifier: {
@@ -179,6 +187,7 @@ describe("server", () => {
         },
       },
     };
+    allDeps = deps;
     local = await listen((req, res) => void createHandler(deps)(req, res));
   });
   after(() => local.close());
@@ -466,6 +475,94 @@ describe("server", () => {
     assert.equal(calls.at(-1), "resolve id-of-sub-1 undefined");
   });
 
+  test("GET /internal/summarizer/virtual-key takes the summarizer token and an internal token", async () => {
+    lookup = (id) => Promise.resolve(`vk-for-${id}`);
+    upserted.length = 0;
+    const res = await request("/internal/summarizer/virtual-key", {
+      token: SUMMARIZER,
+      auth: INTERNAL,
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { virtualKey: "vk-for-id-of-sub-1" });
+    assert.deepEqual(upserted, [], "it never creates a principal");
+    for (const init of [
+      { token: SUMMARIZER, auth: VALID },
+      { token: SUMMARIZER, auth: null },
+    ])
+      assert.equal(
+        (await request("/internal/summarizer/virtual-key", init)).status,
+        401,
+      );
+    const unknown = await request("/internal/summarizer/virtual-key", {
+      token: SUMMARIZER,
+      auth: "Bearer for-unknown-sub",
+    });
+    assert.equal(unknown.status, 401);
+  });
+
+  test("the gateway and MCP tokens get 404 on the summarizer's route, and the summarizer on theirs", async () => {
+    for (const token of [GATEWAY, MCP]) {
+      const res = await request("/internal/summarizer/virtual-key", {
+        token,
+        auth: INTERNAL,
+      });
+      assert.equal(res.status, 404, `token ${token[0]}`);
+      assert.equal(await reasonOf(res), "not_found");
+    }
+    for (const [path, method] of [
+      ["/internal/virtual-key", "GET"],
+      ["/internal/resolve", "POST"],
+      ["/internal/token-exchange", "POST"],
+      ["/connectors", "GET"],
+    ] as const) {
+      const res = await request(path, {
+        method,
+        token: SUMMARIZER,
+        auth: INTERNAL,
+        body: method === "POST" ? "{}" : undefined,
+      });
+      assert.equal(res.status, 404, path);
+    }
+  });
+
+  test("without a summarizer token, the summarizer's route is 404 for everyone", async () => {
+    const disabled = await listen(
+      (req, res) =>
+        void createHandler({
+          ...allDeps,
+          config: {
+            version: "x",
+            serviceTokens: {
+              gateway: GATEWAY,
+              mcp: MCP,
+              summarizer: undefined,
+            },
+          },
+        })(req, res),
+    );
+    try {
+      for (const token of [GATEWAY, MCP, SUMMARIZER]) {
+        const res = await fetch(
+          `${disabled.url}/internal/summarizer/virtual-key`,
+          {
+            headers: { [SERVICE_TOKEN_HEADER]: token, authorization: INTERNAL },
+          },
+        );
+        assert.equal(res.status, 404, `token ${token[0]}`);
+      }
+    } finally {
+      await disabled.close();
+    }
+  });
+
+  test("the summarizer token reads the signing keys", async () => {
+    const res = await request("/internal/signing-keys", {
+      token: SUMMARIZER,
+      auth: null,
+    });
+    assert.equal(res.status, 200);
+  });
+
   test("resolve rejects a user token, a missing token, and the gateway's service token", async () => {
     for (const init of [
       { token: MCP, auth: VALID },
@@ -650,11 +747,19 @@ describe("findRoute", () => {
 
   test("every implemented route is permitted to the caller its authentication belongs to", () => {
     for (const route of ROUTES) {
-      // User-token routes are the gateway's; the internal-token and service-only routes are MCP's.
-      const caller = route.auth === "user" ? "gateway" : "mcp";
-      const other = caller === "gateway" ? "mcp" : "gateway";
-      assert.ok(CALLER_ROUTES[caller].includes(route.key), route.key);
-      assert.ok(!CALLER_ROUTES[other].includes(route.key), route.key);
+      // User-token routes are the gateway's; the internal-token and service-only routes are MCP's, except the
+      // summarizer's own route. The signing keys are shared by MCP and the summarizer.
+      const callers = CALLERS_OF[route.key] ?? [
+        route.auth === "user" ? "gateway" : "mcp",
+      ];
+      for (const caller of Object.keys(CALLER_ROUTES) as Array<
+        keyof typeof CALLER_ROUTES
+      >)
+        assert.equal(
+          CALLER_ROUTES[caller].includes(route.key),
+          callers.includes(caller),
+          `${caller} ${route.key}`,
+        );
     }
   });
 });

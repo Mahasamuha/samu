@@ -16,6 +16,7 @@ function validEnv(overrides: Record<string, string | undefined> = {}) {
     ACCOUNTS_MASTER_KEY_VERSION: "1",
     ACCOUNTS_GATEWAY_TOKEN: "g".repeat(32),
     ACCOUNTS_MCP_TOKEN: "m".repeat(32),
+    ACCOUNTS_SUMMARIZER_TOKEN: "z".repeat(32),
     ISSUER_URL: "https://idp.example.invalid/application/o/samu/",
     AUDIENCE: "samu-test",
     PUBLIC_BASE_URL: "https://gateway.example.invalid/",
@@ -148,6 +149,21 @@ describe("loadConfig", () => {
       { ACCOUNTS_MCP_TOKEN: "x".repeat(31) },
       /ACCOUNTS_MCP_TOKEN must be at least 32/,
     );
+    rejects(
+      { ACCOUNTS_SUMMARIZER_TOKEN: "x".repeat(31) },
+      /ACCOUNTS_SUMMARIZER_TOKEN must be at least 32/,
+    );
+  });
+
+  test("the summarizer token is optional; unset or empty leaves the caller out", () => {
+    for (const value of [undefined, ""]) {
+      const config = loadConfig(validEnv({ ACCOUNTS_SUMMARIZER_TOKEN: value }));
+      assert.equal(config.serviceTokens.summarizer, undefined);
+    }
+    assert.equal(
+      loadConfig(validEnv()).serviceTokens.summarizer,
+      "z".repeat(32),
+    );
   });
 
   test("service tokens must differ", () => {
@@ -155,6 +171,29 @@ describe("loadConfig", () => {
       {
         ACCOUNTS_GATEWAY_TOKEN: "s".repeat(32),
         ACCOUNTS_MCP_TOKEN: "s".repeat(32),
+      },
+      /must differ/,
+    );
+    rejects(
+      {
+        ACCOUNTS_MCP_TOKEN: "s".repeat(32),
+        ACCOUNTS_SUMMARIZER_TOKEN: "s".repeat(32),
+      },
+      /must differ/,
+    );
+    // The message names only the tokens that are set, never a value.
+    rejects(
+      {
+        ACCOUNTS_GATEWAY_TOKEN: "s".repeat(32),
+        ACCOUNTS_MCP_TOKEN: "s".repeat(32),
+        ACCOUNTS_SUMMARIZER_TOKEN: undefined,
+      },
+      /^ACCOUNTS_GATEWAY_TOKEN and ACCOUNTS_MCP_TOKEN must differ$/,
+    );
+    rejects(
+      {
+        ACCOUNTS_GATEWAY_TOKEN: "s".repeat(32),
+        ACCOUNTS_SUMMARIZER_TOKEN: "s".repeat(32),
       },
       /must differ/,
     );

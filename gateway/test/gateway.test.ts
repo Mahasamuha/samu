@@ -590,19 +590,24 @@ describe("gateway", () => {
       );
     });
 
-    test("a token within 10 seconds of expiring is exchanged again", async () => {
-      const mcp = await recordingUpstream();
-      const gw = await gateway({ MCP_URL: mcp.server.url });
-      gw.accounts.respond = (_req, res) =>
-        void res.writeHead(200, { "content-type": "application/json" }).end(
-          JSON.stringify({
-            token: INTERNAL_TOKEN,
-            expiresAt: new Date(Date.now() + 5_000).toISOString(),
-          }),
-        );
-      await post(gw, "/mcp");
-      await post(gw, "/mcp");
-      assert.equal(exchanges(gw).length, 2);
+    test("a token within 45 seconds of expiring is exchanged again; one with more left is reused", async () => {
+      for (const [leftMs, expected] of [
+        [44_000, 2],
+        [50_000, 1],
+      ] as const) {
+        const mcp = await recordingUpstream();
+        const gw = await gateway({ MCP_URL: mcp.server.url });
+        gw.accounts.respond = (_req, res) =>
+          void res.writeHead(200, { "content-type": "application/json" }).end(
+            JSON.stringify({
+              token: INTERNAL_TOKEN,
+              expiresAt: new Date(Date.now() + leftMs).toISOString(),
+            }),
+          );
+        await post(gw, "/mcp");
+        await post(gw, "/mcp");
+        assert.equal(exchanges(gw).length, expected, `${leftMs} ms left`);
+      }
     });
 
     test("any accounts failure, a 403 included, is 503 accounts_unavailable and MCP is never reached", async () => {

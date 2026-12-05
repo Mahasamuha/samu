@@ -7,6 +7,7 @@ import {
   list,
   positiveNumber,
   required,
+  requiredServiceToken,
   trimTrailingSlash,
   url,
 } from "../src/config.js";
@@ -20,6 +21,23 @@ describe("config readers", () => {
         () => required(env, "X"),
         (e) => e instanceof ConfigError && e.message === "X is required",
       );
+  });
+
+  test("requiredServiceToken needs 32 characters and never prints the value", () => {
+    const token = "t".repeat(32);
+    assert.equal(requiredServiceToken({ X: token }, "X"), token);
+    assert.throws(
+      () => requiredServiceToken({}, "X"),
+      (e) => e instanceof ConfigError && e.message === "X is required",
+    );
+    const short = "s".repeat(31);
+    assert.throws(
+      () => requiredServiceToken({ X: short }, "X"),
+      (e) =>
+        e instanceof ConfigError &&
+        e.message === "X must be at least 32 characters" &&
+        !e.message.includes(short),
+    );
   });
 
   test("url must parse; httpsUrl must also be https", () => {

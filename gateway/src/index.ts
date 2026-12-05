@@ -14,6 +14,7 @@ import {
   sendJson,
   shutdownOnSignal,
   TokenVerifier,
+  VirtualKeyCache,
 } from "@samu/server-kit";
 import { AccountsClient, relayToAccounts } from "./accountsClient.js";
 import { ResponseCapture } from "./capture.js";
@@ -24,7 +25,6 @@ import { BodyLog, DebugSwitch } from "./logging.js";
 import { forward, type Upstream } from "./proxy.js";
 import { RateLimiter } from "./rateLimit.js";
 import { findRoute } from "./routes.js";
-import { VirtualKeyResolver } from "./virtualKey.js";
 
 const REQUEST_RECEIVE_TIMEOUT_MS = 30_000;
 
@@ -38,11 +38,15 @@ const writeLimiter = new RateLimiter(
   config.rateLimit.writePerMinute,
   config.rateLimit.writeBurst,
 );
-const accounts = new AccountsClient({
+const accountsOptions = {
   baseUrl: config.accountsUrl,
   serviceToken: config.accountsGatewayToken,
+};
+const accounts = new AccountsClient(accountsOptions);
+const virtualKeys = new VirtualKeyCache({
+  accounts: accountsOptions,
+  path: "/internal/virtual-key",
 });
-const virtualKeys = new VirtualKeyResolver({ accounts });
 const internalTokens = new InternalTokens({ accounts });
 const bodySubjects = new Set(config.logBodySubjects);
 const debug = new DebugSwitch(config.debugDurationMs);

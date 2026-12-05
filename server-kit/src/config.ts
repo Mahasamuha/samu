@@ -12,6 +12,22 @@ export function required(env: NodeJS.ProcessEnv, name: string): string {
   return value;
 }
 
+/** The shortest accepted service token (docs/phase4-api.md §3). */
+export const MIN_SERVICE_TOKEN_LENGTH = 32;
+
+/** A required service token of at least MIN_SERVICE_TOKEN_LENGTH characters. The error never contains the value. */
+export function requiredServiceToken(
+  env: NodeJS.ProcessEnv,
+  name: string,
+): string {
+  const value = required(env, name);
+  if (value.length < MIN_SERVICE_TOKEN_LENGTH)
+    throw new ConfigError(
+      `${name} must be at least ${MIN_SERVICE_TOKEN_LENGTH} characters`,
+    );
+  return value;
+}
+
 /** A required, parseable URL, returned as written. */
 export function url(env: NodeJS.ProcessEnv, name: string): string {
   const value = required(env, name);

@@ -1,6 +1,6 @@
 # Phase 4 implementation plan: principals, credentials, connectors
 
-Status: WP-K done 2026-11-30 (this file, `docs/phase4-plan.md`, `docs/phase4-api.md`, `docs/plan.md`, `CLAUDE.md`); WP-1, WP-2, V1 and V2 done 2026-11-30 (commits 4a11921, 2ec0077, 3acf092, a066585). The review-fix round (hardening, a Bifrost filter proxy, a shared server package) and WP-3 are done 2026-11-30 (commit 35df508; checked end to end on a scratch stack). WP-4 and WP-5 are done: built 2026-11-30 (commits 2230318, 8dcfa5a), deployed with WP-2 and WP-3 on the home server and checked on the Pixel 8 2026-12-01 (`docs/phase4-notes.md`); the second-person checks wait for a second person. WP-6 and WP-8 were planned together and built 2026-12-02, then checked on the workstation dev stack with the 6a (`docs/phase4-notes.md`): Constellation goes in read-only, the read-back templates leave phase 4, and the authorization server redirects straight to the app (`docs/phase4-plan.md` §2). Deployed on the home server and checked on the Pixel 8 with the first Play build 2026-12-04 (`docs/phase4-notes.md`). 2026-12-05: Constellation became find-and-summarize with a summarizer service (`docs/phase4-plan.md` §2); WP-S (the summarizer) is next, then WP-7. Drafted 2026-10-31. Builds on phase 3.5 (`docs/phase3.5-plan.md`): MCP `buildServer(principal)` builds a per-principal `capability://index`; upstream connector capabilities (Constellation) come from the accounts catalog; the MCP server's stale-while-revalidate cache of upstream `tools/list` is keyed by principal + connector (definitions only, never tokens).
+Status: WP-K done 2026-11-30 (this file, `docs/phase4-plan.md`, `docs/phase4-api.md`, `docs/plan.md`, `CLAUDE.md`); WP-1, WP-2, V1 and V2 done 2026-11-30 (commits 4a11921, 2ec0077, 3acf092, a066585). The review-fix round (hardening, a Bifrost filter proxy, a shared server package) and WP-3 are done 2026-11-30 (commit 35df508; checked end to end on a scratch stack). WP-4 and WP-5 are done: built 2026-11-30 (commits 2230318, 8dcfa5a), deployed with WP-2 and WP-3 on the home server and checked on the Pixel 8 2026-12-01 (`docs/phase4-notes.md`); the second-person checks wait for a second person. WP-6 and WP-8 were planned together and built 2026-12-02, then checked on the workstation dev stack with the 6a (`docs/phase4-notes.md`): Constellation goes in read-only, the read-back templates leave phase 4, and the authorization server redirects straight to the app (`docs/phase4-plan.md` §2). Deployed on the home server and checked on the Pixel 8 with the first Play build 2026-12-04 (`docs/phase4-notes.md`). 2026-12-05: Constellation became find-and-summarize with a summarizer service (`docs/phase4-plan.md` §2); WP-S (the summarizer) was built 2026-12-05 on `feat/phase4-wp-s-summarizer`, not yet deployed; WP-7 is next. Drafted 2026-10-31. Builds on phase 3.5 (`docs/phase3.5-plan.md`): MCP `buildServer(principal)` builds a per-principal `capability://index`; upstream connector capabilities (Constellation) come from the accounts catalog; the MCP server's stale-while-revalidate cache of upstream `tools/list` is keyed by principal + connector (definitions only, never tokens).
 
 ## Context
 
@@ -33,14 +33,16 @@ networks:  llm-edge = gateway, bifrost-filter           (the gateway's only path
            llm      = bifrost, bifrost-filter, accounts (accounts uses Bifrost admin API; the gateway is not on it)
            tools    = gateway, mcp
            control  = gateway, accounts
-           resolve  = mcp, accounts, summarizer         (MCP can reach accounts and the summarizer, never Bifrost)
-           summarize-llm = summarizer, bifrost-filter   (the summarizer's only path to Bifrost; added 2026-12-05)
+           resolve  = mcp, accounts                     (MCP can reach accounts, never Bifrost)
+           summarize = mcp, summarizer                  (MCP calls the summarizer; internal; added 2026-12-05)
+           summarizer-accounts = summarizer, accounts   (the summarizer's key lookups; internal)
+           summarize-llm = summarizer, bifrost-filter   (the summarizer's only path to Bifrost; internal)
            db       = accounts, postgres
 ```
 
 `bifrost-filter` is a pinned unprivileged nginx that forwards only `POST /v1/responses` to Bifrost and answers 404 to everything else, so a compromised gateway can't reach Bifrost's admin API.
 
-Accounts is not on `tools`; MCP is not on `llm`, `db` or `summarize-llm`; the summarizer is not on `llm`, `llm-edge` or `tools`.
+Accounts is not on `tools`; MCP is not on `llm`, `db`, `summarizer-accounts` or `summarize-llm`; the summarizer is not on `llm`, `llm-edge`, `tools`, `control` or `resolve`, so it can't reach MCP's port (MCP accepts any valid internal token, so a summarizer that could would be able to replay the token it receives). Each summarizer network has one peer and is `internal: true`: the summarizer has no outbound access.
 
 ## Verification tasks (before the dependent WP)
 
@@ -111,13 +113,13 @@ Sonnet implementor. Uses `oauth4webapi` (decision 2026-12-02, `docs/phase4-plan.
 
 ### WP-S — Summarizer service (after WP-6; added 2026-12-05)
 Sonnet implementor. Contract: `docs/phase4-api.md` §3.3 (token margin), §3.4, §3a, §9.
-- `summarizer/`: pnpm, TS strict ESM, Node ≥24, same shape as `mcp/` (`package.json`, `tsconfig`, `Dockerfile`, `.dockerignore`), linking `server-kit/`. `node:http`, `GET /healthz`, `POST /summarize`.
+- `summarizer/`: pnpm, TS strict ESM, Node ≥24, same shape as `mcp/` (`package.json`, `tsconfig`, `Dockerfile`, `Dockerfile.dockerignore`), linking `server-kit/`. `node:http`, `GET /healthz`, `POST /summarize`.
 - Auth: service token (constant time) plus the internal token, verified with `InternalTokenVerifier` and `RemoteKeySource` from `server-kit/`, as in `mcp/src/index.ts`.
 - Virtual key: `GET /internal/summarizer/virtual-key` at accounts, 60 s cache per subject, dropped on a Bifrost 401/403; `no_model_access` passes through as 403.
 - Model call: `POST /v1/responses` on `UPSTREAM_URL` (the filter) with `Bearer <vk>`; fixed system prompt, documents as quoted data, JSON output `{ summaries: [{ id, summary }] }`, output token cap, 20 s timeout. Input limits checked before anything else.
 - Accounts: a third caller `summarizer` (`ACCOUNTS_SUMMARIZER_TOKEN`) in `accounts/src/auth.ts` allowed only `GET /internal/summarizer/virtual-key` and `GET /internal/signing-keys`; the route verifies the internal token and reuses the VK lookup of `GET /internal/virtual-key`.
 - Gateway: internal-token cache margin 10 s → 45 s (`gateway/src/internalToken.ts`).
-- Deploy: `summarizer` service in `deploy/compose.yaml` (networks `resolve`, `summarize-llm`; filter joins `summarize-llm`), same hardening; `deploy/summarizer.env.example`; MCP and accounts env examples gain their new variables; README rows. `.github/workflows/images.yml`: `mahasamuha/samu-summarizer` with smoke env.
+- Deploy: `summarizer` service in `deploy/compose.yaml` (networks `summarize`, `summarizer-accounts`, `summarize-llm`; MCP joins `summarize`, accounts `summarizer-accounts`, the filter `summarize-llm`; all three internal), same hardening; `deploy/summarizer.env.example`; MCP and accounts env examples gain their new variables; README rows. `.github/workflows/images.yml`: `mahasamuha/samu-summarizer` with smoke env.
 - Docs when it ships: `docs/plan.md` §4 and decisions, `CLAUDE.md` repo layout and architecture paragraph.
 - Tests (mocked fetch): token and service-token rejection; input limits (count, bytes, question length) before any accounts or Bifrost call; VK cache and drop on 401/403; `no_model_access`; unparseable model output → 502; logs never contain question, labels, text or summaries; the accounts route per caller (gateway and MCP tokens get 404).
 
