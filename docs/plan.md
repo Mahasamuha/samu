@@ -355,6 +355,7 @@ The setup screen in `MainActivity` doubles as the options screen. Settings live 
 
   - *First step:* spike platform AEC on the Pixel 8: play TTS while recording with `VOICE_COMMUNICATION`, check `AcousticEchoCanceler.isAvailable()`, and measure how much of Samu's voice survives in the recording and whether the VAD still flags it. The result decides between full barge-in (clean) and stop-word spotting (not clean).
   - *Cheap fallback regardless:* volume-down or a tap anywhere on the panel stops speech.
+- **Choosing the default maps app (recorded 2026-12-04, not scheduled):** `navigate` hardcodes Waze as the default (`NavigateTool.kt`) and only switches to Google Maps when the user names it. Someone without Waze gets "Waze isn't installed" on every plain "navigate to…", which matters once a second person tries Samu. Instead, a setup-screen choice listing only the supported apps that are installed, defaulting to the first installed one (Google Maps ships on Pixels) rather than Waze, with the spoken override ("…with Google Maps") kept. Open: whether to add apps beyond the two (other maps apps differ in their navigation intents, so each needs its own intent and an on-device check), and whether the setting belongs on the phone or with the server-side per-person settings phase 4 left out.
 
 (Resolved: web search, now our own tool, and the MCP client on the phone; see the decisions table.) New questions get added here as they come up.
 
