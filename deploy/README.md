@@ -155,3 +155,12 @@ Changing a key later is `PUT /credentials/<connector>` (from the app's connectio
 Rotating the accounts master key: set the new key and version plus `ACCOUNTS_MASTER_KEY_PREVIOUS`, restart accounts, run `docker compose exec accounts node dist/cli/reencrypt.js` (it prints row counts only), then remove the previous key.
 
 Other commands (same `docker compose exec accounts node dist/cli/<name>.js` form): `principalList.js` (ids, names, last seen; never subjects) and `principalName.js --id <id> --name <name>` (a display name, for people whose identity provider releases none).
+
+## Phase 4 upgrade (WP-6, v0.7.0)
+
+Adds OAuth connectors (Constellation first). No data migration by hand: accounts applies its schema migration at startup. Without these settings the connect calls answer 404, which the app shows as "That no longer exists".
+
+1. In `local/gateway.env`, add `PUBLIC_BASE_URL=https://<gateway-host>`: the public gateway URL the phone uses. The gateway serves the OAuth client metadata document at `<base>/oauth/client-metadata.json`.
+2. In `local/accounts.env`, set `PUBLIC_BASE_URL` to exactly the same value. It has been required since WP-1, so an older install may still hold the placeholder the earlier README allowed; the OAuth client id is built from it now. Uncomment `CONSTELLATION_MCP_URL=https://<constellation-host>/mcp`, using the exact URL Constellation's protected-resource metadata names as `resource`.
+3. `docker compose pull && docker compose up -d`.
+4. Check: `/healthz` reports the new version, `https://<gateway-host>/oauth/client-metadata.json` returns JSON from outside the LAN, and Connect on the phone's connections screen ends with the row showing Connected. The authorization server fetches the metadata document over the public path, and refuses a name that resolves to a private address (`docs/phase4-notes.md`), so don't split-DNS the gateway's name.
