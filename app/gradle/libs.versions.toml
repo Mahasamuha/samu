@@ -1,14 +1,14 @@
 [versions]
-agp = "9.4.1"
-kotlin = "2.4.21"
+agp = "9.5.3"
+kotlin = "2.5.0"
 coreKtx = "1.19.1"
 activityCompose = "1.13.0"
-lifecycle = "2.11.0"
+lifecycle = "2.11.1"
 savedstate = "1.5.0"
 appauth = "0.11.1"
 # The version AppAuth already resolves; declared because the app itself opens Custom Tabs.
-androidx-browser = "1.3.0"
-coroutines = "1.9.0"
+androidx-browser = "1.10.0"
+coroutines = "1.11.0"
 playServicesLocation = "21.4.0"
 composeBom = "2026.09.00"
 junit = "4.13.2"
@@ -16,7 +16,7 @@ orgJson = "20260814"
 ktlintGradle = "14.2.0"
 # The ktlint engine the Gradle plugin runs; the Compose ruleset is built against the same release.
 ktlint = "1.8.0"
-composeRules = "0.6.8"
+composeRules = "0.6.10"
 androidVad = "2.0.10"
 
 [libraries]
