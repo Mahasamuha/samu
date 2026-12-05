@@ -146,11 +146,38 @@ Sonnet implementor. Read-back templates were dropped from this WP on 2026-12-02 
 ### WP-9 — Second person (user-driven)
 - Identity provider binding, their sign-in, connections, a grant or two; a week of use. Notes in `docs/phase4-notes.md`.
 
+### WP-10 — App: open or share a found file in Claude (after WP-7; added 2026-12-05)
+Sonnet implementor. Design: `docs/phase4-plan.md` §2 (the 2026-12-05 row), §5 "Constellation", §6, §7. Result shapes: `docs/phase4-api.md` §5 (`{ share, host?, path }`).
+- **Session file list:** the tool loop records every `{ share, host?, path }` (and the summary, when there is one) that `files_search` and `files_summarize` return during the session, and clears the list when the session ends.
+- **Targets table:** one entry per target: an id, a spoken label, an Open launch and a Share launch, each optional. For `claude`:
+  - Open: `https://claude.ai/new?q=<prompt>`, aimed at package `com.anthropic.claude`; the browser when that package doesn't resolve.
+  - Share: `ACTION_SEND` with `text/plain` to the same package; the system chooser when it doesn't resolve.
+- **Phone tools** `open_file_in({ share, host?, path, target })` and `share_file_with({ share, host?, path, target })`:
+  - `target` is an enum of the targets that support that action.
+  - The file must match an entry in the session list exactly. If not, an error tells the model to search first. An unknown target gets an error that lists the supported ones.
+  - Policy: Report ("Opening it in Claude"), no confirmation.
+  - Launch only while the panel is visible. On a locked phone, ask for the keyguard to be dismissed first.
+  - Both tools go in the `files` capability, as local tools, so they're offered whenever the files tools are.
+- **Prompt template** (phone code, never model text): for example, "Using Constellation, open the file `<path>` in the share `<share>` on host `<host>`.", with the host clause left out when there is no host. A link with control characters or line breaks is refused. URL-encode `q` and cap the prompt well under the roughly 14,000-character limit Anthropic documents for desktop.
+- **Panel:** a files pill on answers that used a files tool, expanding to the file list, with Open and Share pills per target (§6).
+- **Tests:**
+  - template building: quoting, host present and absent, control characters refused, encoding
+  - a file not in the session list is refused
+  - an unknown target gets an error
+  - the fallbacks are chosen when the package doesn't resolve (fake package manager)
+  - pills per target
+  - the list is cleared at session end
+- **On device:**
+  - both launches, by voice and by pill
+  - the Claude app disabled: the browser and the chooser
+  - the phone locked
+  - recheck the undocumented link and share behavior after Claude app updates
+
 ## Order and parallelism
 
 ```
 WP-K ─┬─ WP-1 ─ (V1) ─ WP-2 ─ WP-3 ─┬─ WP-4
-      │                             └─ (V3) ─ WP-6 ─ WP-S ─ WP-7
+      │                             └─ (V3) ─ WP-6 ─ WP-S ─ WP-7 ─ WP-10
       └─ WP-5 (UI against contract) · WP-8 (against contract)
                                                    └─ WP-9
 ```
@@ -165,4 +192,5 @@ Deploy and check on the home server after WP-2, WP-3 (then the env-key removal c
 - WP-6/8: connect Constellation from the phone; the row shows Connected; Disconnect revokes upstream. Replay a used `state` → rejected.
 - WP-S: a summarize request from the MCP container shows spend on the asking person's VK in Bifrost; a request over the limits is refused before any model call.
 - WP-7: "which file has the shopping list?" answers with share, path and a short summary, without file text in the gateway's body log; a search across all shares in one call; a later phone call asks first (outside content); revoke in Asterism → spoken reconnect message and row shows Needs reconnect (if Asterism's revocation leaves the refresh token valid, the forced refresh keeps the row active: record which).
+- WP-10: "open the shopping list in Claude" opens a new Claude chat with the file's share, host and path filled in and not sent; Claude reads it through its own Constellation connector; the Share pill opens the "Send to" sheet; a made-up path is refused.
 - Before each commit: diff check for hosts, IPs, domains, real IDs (CLAUDE.md).
