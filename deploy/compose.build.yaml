@@ -1,4 +1,4 @@
-# Development: build the gateway, MCP and accounts images from this checkout instead of pulling them.
+# Development: build the gateway, MCP, summarizer and accounts images from this checkout instead of pulling them.
 #   docker compose -f compose.yaml -f compose.build.yaml up -d --build
 services:
   gateway:
@@ -9,6 +9,10 @@ services:
     build:
       context: ..
       dockerfile: mcp/Dockerfile
+  summarizer:
+    build:
+      context: ..
+      dockerfile: summarizer/Dockerfile
   accounts:
     build:
       context: ..

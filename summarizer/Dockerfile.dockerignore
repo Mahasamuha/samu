@@ -1,0 +1,10 @@
+# The build context is the repo root (-f summarizer/Dockerfile). Exclude everything, then allow only what the build needs.
+*
+!summarizer/package.json
+!summarizer/pnpm-lock.yaml
+!summarizer/tsconfig.json
+!summarizer/src
+!server-kit/package.json
+!server-kit/pnpm-lock.yaml
+!server-kit/tsconfig.json
+!server-kit/src

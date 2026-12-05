@@ -315,7 +315,7 @@ Request:
 ```
 
 - `question`: what the person is looking for, at most 500 characters. Optional; without it each summary says what the document is about.
-- `documents`: 1 to `SUMMARIZER_MAX_DOCUMENTS`; `text` is what the MCP service fetched, already cut to its byte limit; `truncated` says so. Total `text` bytes over `SUMMARIZER_MAX_INPUT_BYTES`: 413 `payload_too_large`. The summarizer enforces its own limits; it doesn't rely on the MCP service's.
+- `documents`: 1 to `SUMMARIZER_MAX_DOCUMENTS`; `text` is what the MCP service fetched, already cut to its byte limit; `truncated` says so. Total `text` bytes over `SUMMARIZER_MAX_INPUT_BYTES`: 413 `payload_too_large`. The summarizer enforces its own limits; it doesn't rely on the MCP service's. Over the question, document-count, `id` (64 characters) or `label` (512 characters) limits is 413 too; a malformed body is 400 `invalid_body`. Order: service token, then body and limits, then the internal token and the key lookup, so an oversized request costs no accounts or Bifrost call. A wrong or missing service token is 401 `unauthorized` (not 404 as at accounts).
 
 Response 200:
 

@@ -1,6 +1,6 @@
 name: Publish server images
 
-# The auth gateway, the MCP server and the accounts service, published to Docker Hub so the home server only pulls them
+# The auth gateway, the MCP server, the summarizer and the accounts service, published to Docker Hub so the home server only pulls them
 # (deploy/README.md). No image holds configuration: everything comes from env at runtime.
 on:
   workflow_dispatch:
@@ -63,7 +63,7 @@ jobs:
         include:
           - name: gateway
             image: mahasamuha/samu-gateway
-            # Repo root, so the image can include server-kit/ (all three images do).
+            # Repo root, so the image can include server-kit/ (every image does).
             context: .
             dockerfile: gateway/Dockerfile
             # Placeholders only: enough for the server to start and answer /healthz.
@@ -84,6 +84,17 @@ jobs:
             smoke_env: >-
               -e ACCOUNTS_URL=http://127.0.0.1:9
               -e ACCOUNTS_MCP_TOKEN=smoke
+          - name: summarizer
+            image: mahasamuha/samu-summarizer
+            context: .
+            dockerfile: summarizer/Dockerfile
+            # Placeholders only: no accounts or Bifrost runs here, and /healthz must answer without them.
+            smoke_env: >-
+              -e ACCOUNTS_URL=http://127.0.0.1:9
+              -e ACCOUNTS_SUMMARIZER_TOKEN=smoke
+              -e SUMMARIZER_MCP_TOKEN=smoke
+              -e UPSTREAM_URL=http://127.0.0.1:9
+              -e SUMMARIZER_MODEL=smoke
           - name: accounts
             image: mahasamuha/samu-accounts
             context: .
@@ -99,6 +110,7 @@ jobs:
               -e ACCOUNTS_MASTER_KEY_VERSION=1
               -e ACCOUNTS_GATEWAY_TOKEN=smoke-smoke-smoke-smoke-smoke-smoke-gw
               -e ACCOUNTS_MCP_TOKEN=smoke-smoke-smoke-smoke-smoke-smoke-mcp
+              -e ACCOUNTS_SUMMARIZER_TOKEN=smoke-smoke-smoke-smoke-smoke-smoke-sum
               -e ISSUER_URL=https://issuer.invalid/
               -e JWKS_URL=https://issuer.invalid/jwks
               -e AUDIENCE=smoke

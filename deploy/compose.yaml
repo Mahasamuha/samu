@@ -1,5 +1,5 @@
-# Auth gateway + Bifrost (behind a route-filtering proxy) + MCP server + accounts service + its Postgres. Real values live in deploy/local/ and
-# deploy/.env (both gitignored); see README.md for setup. The gateway, MCP and accounts images are pulled from Docker Hub (published by
+# Auth gateway + Bifrost (behind a route-filtering proxy) + MCP server + summarizer + accounts service + its Postgres. Real values live in deploy/local/ and
+# deploy/.env (both gitignored); see README.md for setup. The gateway, MCP, summarizer and accounts images are pulled from Docker Hub (published by
 # .github/workflows/images.yml); compose.build.yaml builds them from source instead, for development.
 name: assistant
 
@@ -66,6 +66,30 @@ services:
     networks:
       - tools
       - resolve
+
+  # Summaries of file content for the MCP server (docs/phase4-api.md §3a). Called only by the MCP server, with its own
+  # service token and the person's internal token; looks up that person's virtual key at accounts and calls Bifrost
+  # through the filter, so each summary is billed to the person who asked. It sees untrusted file text, so it has no
+  # route to Bifrost's admin API, to the gateway or to Postgres: only `resolve` (MCP, accounts) and its own
+  # `summarize-llm` network with the filter. No ports, no secrets of its own beyond two service tokens.
+  summarizer:
+    <<: *hardened
+    image: mahasamuha/samu-summarizer:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    # summarizer.env holds ACCOUNTS_SUMMARIZER_TOKEN (the same value as in accounts.env), SUMMARIZER_MCP_TOKEN (the same
+    # value as in mcp.env) and SUMMARIZER_MODEL.
+    env_file: local/summarizer.env
+    environment:
+      ACCOUNTS_URL: http://accounts:8080
+      UPSTREAM_URL: http://bifrost-filter:8080
+      PORT: "8080"
+    mem_limit: 256m
+    pids_limit: 128
+    depends_on:
+      - bifrost-filter
+    networks:
+      - resolve
+      - summarize-llm
 
   # Principals, encrypted credentials and grants (docs/phase4-plan.md). Reachable only from the gateway (control)
   # and the MCP server (resolve), each with its own service token; talks to Bifrost's admin API over llm and to
@@ -154,16 +178,19 @@ services:
     networks:
       - llm-edge
       - llm
+      - summarize-llm
 
 # Separate networks so each container reaches only what it needs: the gateway reaches Bifrost only through the
 # filter (llm-edge); only the filter and accounts are on llm with Bifrost; the MCP server can reach accounts
-# (resolve) but never Bifrost or Postgres; only accounts reaches Postgres.
+# (resolve) and the summarizer (resolve) but never Bifrost or Postgres; the summarizer reaches Bifrost only through the
+# filter, on its own network that the gateway is not on; only accounts reaches Postgres.
 networks:
   llm-edge: {}
   llm: {}
   tools: {}
   control: {}
   resolve: {}
+  summarize-llm: {}
   # No outbound access: Postgres never needs it.
   db:
     internal: true
