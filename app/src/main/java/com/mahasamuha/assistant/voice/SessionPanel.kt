@@ -1,6 +1,5 @@
 package com.mahasamuha.assistant.voice
 
-import android.net.Uri
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -39,6 +38,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import com.mahasamuha.assistant.tools.Confirmation
 import com.mahasamuha.assistant.ui.AppTheme
 import com.mahasamuha.assistant.ui.AppType
@@ -281,8 +281,8 @@ private fun SourceList(
             ) {
                 Text(source.title, style = AppType.caption, color = AppTheme.colors.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 MonoLabel(
-                    Uri
-                        .parse(source.url)
+                    source.url
+                        .toUri()
                         .host
                         .orEmpty()
                         .removePrefix("www."),
