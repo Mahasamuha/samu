@@ -5,11 +5,12 @@ import {
   list,
   positiveNumber,
   required,
+  requiredServiceToken,
   trimTrailingSlash,
   url,
 } from "@samu/server-kit";
-
 import { CALLERS, type Caller } from "./auth.js";
+
 export interface MasterKey {
   version: number;
   /** Raw 32-byte AES-256 key. */
@@ -60,14 +61,12 @@ export interface Config {
   constellationMcpUrl: string | undefined;
 }
 
-const MIN_SERVICE_TOKEN_LENGTH = 32;
-
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const serviceTokens: Config["serviceTokens"] = {
-    gateway: serviceToken(env, "ACCOUNTS_GATEWAY_TOKEN"),
-    mcp: serviceToken(env, "ACCOUNTS_MCP_TOKEN"),
+    gateway: requiredServiceToken(env, "ACCOUNTS_GATEWAY_TOKEN"),
+    mcp: requiredServiceToken(env, "ACCOUNTS_MCP_TOKEN"),
     summarizer: env.ACCOUNTS_SUMMARIZER_TOKEN
-      ? serviceToken(env, "ACCOUNTS_SUMMARIZER_TOKEN")
+      ? requiredServiceToken(env, "ACCOUNTS_SUMMARIZER_TOKEN")
       : undefined,
   };
   checkDistinct(serviceTokens);
@@ -127,15 +126,6 @@ function checkDistinct(tokens: Config["serviceTokens"]): void {
       `${names.slice(0, -1).join(", ")} and ${names.at(-1)} must differ`,
     );
   }
-}
-
-function serviceToken(env: NodeJS.ProcessEnv, name: string): string {
-  const value = required(env, name);
-  if (value.length < MIN_SERVICE_TOKEN_LENGTH)
-    throw new ConfigError(
-      `${name} must be at least ${MIN_SERVICE_TOKEN_LENGTH} characters`,
-    );
-  return value;
 }
 
 /** 32 bytes in padded base64 is always 43 characters plus one "=". */

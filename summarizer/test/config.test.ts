@@ -34,6 +34,10 @@ test("the MCP token must be at least 32 characters and differ from the accounts 
     () => loadConfig({ ...ENV, SUMMARIZER_MCP_TOKEN: "m".repeat(31) }),
     /SUMMARIZER_MCP_TOKEN must be at least 32/,
   );
+  assert.throws(
+    () => loadConfig({ ...ENV, SUMMARIZER_MCP_TOKEN: "" }),
+    /SUMMARIZER_MCP_TOKEN is required/,
+  );
   const same = "s".repeat(32);
   assert.throws(
     () =>
