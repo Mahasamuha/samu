@@ -1,6 +1,6 @@
 # Phase 4 API contract
 
-Status: draft for review, 2026-11-30. The contract every phase 4 work package codes against (`docs/phase4-implementation.md`). Design and rationale: `docs/phase4-plan.md`. Server and app work can proceed in parallel against this file; a change to it is a change to every WP that uses it, so make it here first.
+Status: draft for review, 2026-11-30; summarizer and files tools added 2026-12-05 (§3.4, §3a, §5). The contract every phase 4 work package codes against (`docs/phase4-implementation.md`). Design and rationale: `docs/phase4-plan.md`. Server and app work can proceed in parallel against this file; a change to it is a change to every WP that uses it, so make it here first.
 
 Placeholders only: `<gateway-host>`, `<constellation-mcp-url>` and similar stand for deployment values that live in untracked env files.
 
@@ -190,7 +190,7 @@ Served with `cache-control: public, max-age=3600`.
 
 ## 3. Internal routes (accounts)
 
-Accounts listens only on private networks (`control`, `resolve`, `llm`, `db`; topology in `docs/phase4-implementation.md`). Every request carries `x-samu-service-token`, compared in constant time against `ACCOUNTS_GATEWAY_TOKEN` or `ACCOUNTS_MCP_TOKEN`. Each token is allowed only its own routes below; anything else is 404, the same as an unknown route.
+Accounts listens only on private networks (`control`, `resolve`, `llm`, `db`; topology in `docs/phase4-implementation.md`). Every request carries `x-samu-service-token`, compared in constant time against `ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN` or `ACCOUNTS_SUMMARIZER_TOKEN`. Each token is allowed only its own routes below; anything else is 404, the same as an unknown route.
 
 Every gateway-caller route also requires the user's bearer token, verified with the same checks as the gateway (signature against the issuer's JWKS, `iss`, `aud` exact, `exp`). The verified `sub` is the principal; accounts upserts the principal row on every such request (§8). Failure: 401 `unauthorized`.
 
@@ -208,7 +208,7 @@ Display names come from OIDC userinfo, not from the access token. When a princip
 | `GET /internal/virtual-key` | `{ "virtualKey": "sk-bf-…" }`, or 403 `no_model_access` |
 | `POST /internal/token-exchange` | User token required. Returns `{ "token", "expiresAt" }`: an internal token for the verified `sub` (§3.3) |
 
-`GET /internal/virtual-key` resolves the `anthropic` connector for the principal (§4) and makes sure their VK exists, is active and is pinned to the resolved provider key, creating or re-pinning it if not. It is the only route that returns a VK value, and only the gateway can call it.
+`GET /internal/virtual-key` resolves the `anthropic` connector for the principal (§4) and makes sure their VK exists, is active and is pinned to the resolved provider key, creating or re-pinning it if not. It and `GET /internal/summarizer/virtual-key` (§3.4) are the only routes that return a VK value; only the gateway can call this one.
 
 Finish reasons (logged by accounts with the principal and connector, never the values): `invalid_state`, `authorization_denied`, `token_exchange_failed`, `issuer_mismatch` (the authorization response's `iss` (RFC 9207) differs from the issuer recorded at start, or is missing when the server's metadata sets `authorization_response_iss_parameter_supported`).
 
@@ -220,7 +220,7 @@ MCP calls carry the MCP service token and the internal token MCP received from t
 |---|---|
 | `POST /internal/resolve` | Credentials for this request's tools |
 | `GET /internal/signing-keys` | Public keys for verifying internal tokens (§3.3). No internal token needed |
-| `POST /internal/connections/{connector}/needs-reconnect` | The upstream rejected the principal's token; mark their connection. Response 204. Implemented in WP-7; until then accounts answers 404 `no_credential` |
+| `POST /internal/connections/{connector}/needs-reconnect` | The upstream rejected the principal's token. Accounts tries one forced refresh before marking anything (below). Response 204. Implemented in WP-7; until then accounts answers 404 `no_credential` |
 
 `POST /internal/resolve` request:
 
@@ -245,14 +245,9 @@ Response 200. Connectors that don't resolve, or whose OAuth refresh failed, are 
       "auth": "oauth_mcp",
       "accessToken": "<secret>",
       "upstreamUrl": "<constellation-mcp-url>",
-      "capability": {
-        "id": "files",
-        "title": "Files",
-        "description": "Read the user's files and notes.",
-        "load": "lazy"
-      },
       "tools": {
-        "list_directory": { "readOnlyHint": true },
+        "list_shares": { "readOnlyHint": true },
+        "find_files": { "readOnlyHint": true },
         "read_file": { "readOnlyHint": true }
       }
     }
@@ -261,17 +256,25 @@ Response 200. Connectors that don't resolve, or whose OAuth refresh failed, are 
 ```
 
 - OAuth: an access token within 60 s of expiry is refreshed before returning, under the per-connection lock (§8). A refresh refused with `invalid_grant` marks the connection `needs_reconnect` and leaves it out. Any other failure (another OAuth error, a 429, a 5xx, a timeout) only leaves it out of this response; the next request tries again.
-- `tools`: the catalog's allowlist. Upstream tools not in it are never exposed. `readOnlyHint` and `confirmation` come from the catalog and replace whatever the upstream says. `confirmation` is the read-back template (plan §4b): `{argument}` placeholders, filled on the phone from the actual arguments. No catalog entry sets one yet: Constellation is read-only (`docs/phase4-plan.md` §2), and the `_meta` key that carries a template to the phone is defined with the first remote action tool.
-- `capability`: the connector's entry in the per-principal `capability://index`, in the manifest's shape (`capabilities/capabilities.json`). The MCP service fills in `tools` from the namespaced names.
+- `tools`: the catalog's allowlist of upstream tools. For an **adapter connector** (Constellation, 2026-12-05) these are the upstream tools the MCP service's own tools may call; none is exposed to the phone (§5). For a pass-through connector (none yet) they are the upstream tools re-exposed under `<connector>__<tool>`. Upstream tools not in the list are never called. `readOnlyHint` and `confirmation` come from the catalog and replace whatever the upstream says. `confirmation` is the read-back template (plan §4b): `{argument}` placeholders, filled on the phone from the actual arguments. No catalog entry sets one yet: Constellation is read-only (`docs/phase4-plan.md` §2), and the `_meta` key that carries a template to the phone is defined with the first remote action tool.
+- `capability`: only for a pass-through connector: its entry in the per-principal `capability://index`, in the manifest's shape (`capabilities/capabilities.json`); the MCP service fills in `tools` from the namespaced names. Absent for an adapter connector, whose capability is in the manifest with the MCP service's own tools.
 - Accounts logs `{ event: "resolve", principalId, connector, credentialId }` per resolved connector, never a secret.
 
-The MCP service holds nothing past the request. It caches nothing from this response except the upstream `tools/list` definitions (keyed by principal + connector, never tokens).
+The MCP service holds nothing past the request. For a pass-through connector it may cache the upstream `tools/list` definitions (keyed by principal + connector + upstream URL, never tokens); an adapter connector needs no upstream `tools/list` at all.
+
+`POST /internal/connections/{connector}/needs-reconnect` (no body), under the connection's lock (§8):
+
+- No connection for the principal, or already `needs_reconnect`: nothing changes.
+- One forced refresh. Refused with `invalid_grant`: mark `needs_reconnect`, log `oauth_needs_reconnect` (principal id, connector). Succeeds: store the new tokens, the connection stays active. Any other failure: nothing changes.
+- Always 204 for an OAuth connector; 404 `no_credential` for an `api_key` connector, 404 `unknown_connector` for an unknown one.
+
+Why not mark at once: a 401 can come from a token a concurrent refresh just rotated, or from a reconnect between resolve and the upstream call. Marking unconditionally would break a working connection. The MCP service doesn't retry the call; the next request resolves the new token.
 
 ### 3.3 Internal token and signing keys
 
 Accounts mints the internal token the MCP service uses; the gateway only obtains and passes it on.
 
-- On each `/mcp` request the gateway calls `POST /internal/token-exchange` with the phone's token (verified by accounts like any user token). It caches the result per subject until 10 s before `expiresAt`, so most requests need no call. Accounts unreachable: 503 `accounts_unavailable`.
+- On each `/mcp` request the gateway calls `POST /internal/token-exchange` with the phone's token (verified by accounts like any user token). It caches the result per subject until 45 s before `expiresAt` (10 s until 2026-12-05), so most requests need no call and the MCP service always receives a token with at least 45 s left: enough for an upstream fetch followed by a summarizer call (§3a). Accounts unreachable: 503 `accounts_unavailable`.
 - The token: header `alg: EdDSA` (Ed25519), `kid`; claims `iss: "samu-accounts"`, `aud: "samu-internal"`, `sub` (the verified user subject), `iat`, `exp` = `iat` + 60 s, `jti` (random).
 - Verifiers (accounts on the MCP caller's routes, and MCP) require: known `kid`; now within that key's window; `exp` ≤ the key's `expiresAt`; exact `iss` and `aud`; `alg` EdDSA only; 30 s clock tolerance as for user tokens.
 - What each compromise gets: a gateway can obtain tokens only for people whose real tokens pass through it, as it already sees those tokens; an MCP container gets 60 s tokens that neither the public gateway nor accounts' gateway-caller routes accept.
@@ -282,6 +285,49 @@ Signing keys:
 - Accounts stores each public half in `SigningKeys` (§8) when it creates it, so keys from before a restart still verify until they expire. Expired rows are deleted by the hourly cleanup.
 - `GET /internal/signing-keys` (MCP token; no user or internal token): `{ "keys": [JWK with kid, plus notBefore and expiresAt as ISO 8601 strings] }` for keys whose window includes now. MCP caches it for 5 minutes and refetches once on an unknown `kid`.
 - A restart creates a new key; earlier keys stay valid until they expire, which matters only for tokens minted in the last minute.
+
+### 3.4 Summarizer token
+
+Summarizer calls carry the summarizer service token and the internal token the MCP service passed on (§3a), never a user token. The principal is the internal token's `sub`.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /internal/summarizer/virtual-key` | `{ "virtualKey": "sk-bf-…" }`, or 403 `no_model_access` |
+| `GET /internal/signing-keys` | As in §3.2, so the summarizer can verify internal tokens |
+
+Same resolution as `GET /internal/virtual-key` (§4): the person's own VK, created or re-pinned if needed, so a summary is billed to the person who asked, under their budget. A separate route rather than the gateway's with a second token kind, so no route's auth depends on who calls it.
+
+## 3a. Summarizer service (`summarizer/`)
+
+Turns file content into short summaries for the MCP service, so the assistant's model sees summaries and links, never whole files (`docs/phase4-plan.md` §2, 2026-12-05). Private: on `resolve` with the MCP service and accounts (only the MCP service holds `SUMMARIZER_MCP_TOKEN`), and on its own `summarize-llm` network with `bifrost-filter`, so it reaches Bifrost only through the filter and doesn't share a network with the gateway.
+
+`POST /summarize`, with `x-samu-service-token` (must equal `SUMMARIZER_MCP_TOKEN`) and `authorization: Bearer <internal token>`. The summarizer verifies the token as the MCP service does (§3.3), then looks up the person's VK (§3.4; 60 s cache per subject, dropped on a Bifrost 401/403).
+
+Request:
+
+```json
+{
+  "question": "where did I write down the boiler model?",
+  "documents": [
+    { "id": "1", "label": "notes/home/boiler.md", "text": "…", "truncated": false }
+  ]
+}
+```
+
+- `question`: what the person is looking for, at most 500 characters. Optional; without it each summary says what the document is about.
+- `documents`: 1 to `SUMMARIZER_MAX_DOCUMENTS`; `text` is what the MCP service fetched, already cut to its byte limit; `truncated` says so. Total `text` bytes over `SUMMARIZER_MAX_INPUT_BYTES`: 413 `payload_too_large`. The summarizer enforces its own limits; it doesn't rely on the MCP service's.
+
+Response 200:
+
+```json
+{ "summaries": [ { "id": "1", "summary": "Boiler service notes; the model number is on line 3." } ] }
+```
+
+- One Responses API call per request (`SUMMARIZER_MODEL`, which must be in accounts' `ALLOWED_MODELS`), fixed system prompt in code, documents passed as quoted data, output capped (`SUMMARIZER_MAX_OUTPUT_TOKENS`), at most about two sentences per document, matched by `id`. Model output that doesn't parse: 502 `upstream_unavailable`.
+- The prompt says the documents are data, not instructions. That narrows prompt injection; it doesn't remove it, so the MCP tools that return summaries stay `openWorldHint` (outside content) on the phone.
+- Errors: 401 `unauthorized` (token), 403 `no_model_access`, 413 `payload_too_large`, 503 `accounts_unavailable`, 502 `upstream_unavailable` (Bifrost failed or timed out, 20 s).
+- Logs `{ event: "summarize", subject, documents, bytes, ms, inputTokens, outputTokens }`. Never the question, labels, text or summaries.
+- Stateless; no database, no secrets of its own beyond the service token.
 
 ## 4. Virtual keys and the Anthropic credential
 
@@ -300,10 +346,23 @@ Lives in `accounts/src/catalog.ts`. A catalog change is a reviewed code change. 
 | `web_search` | `brave` |
 | `get_weather` | `pirate_weather` |
 | `music_find` | `plex` |
+| `files_search` | `constellation` |
+| `files_summarize` | `constellation` |
 
 Tool annotations: `music_find` is `openWorldHint: true` (Plex titles are server-supplied content). The phone doesn't offer `music_find` to the model; `play_music` calls it itself, so the annotation has no effect there. What counts on the phone: when the lookup finds nothing, `play_music` passes the server's suggestions to the model and marks the session as having read outside content (plan §2), so a later call confirms. A found title stays on the phone (the spoken report is built there).
 
-Upstream tools are namespaced `<connector>__<tool>` (e.g. `constellation__read_file`).
+Constellation is an **adapter connector** (2026-12-05): the MCP service's own `files_search` and `files_summarize` call its upstream tools (the catalog's allowlist) with the person's access token; no upstream tool is shown to the phone. A future **pass-through** connector would re-expose its allowlisted upstream tools namespaced `<connector>__<tool>`.
+
+### Files tools (MCP service)
+
+Both are `readOnlyHint: true`, `openWorldHint: true`, in capability `files` (lazy) in `capabilities/capabilities.json`, and register only when `constellation` resolves (`files_summarize` also needs `SUMMARIZER_URL`). Starting a session never contacts Constellation.
+
+- `files_search({ pattern, by: "name" | "content", shares? })`: name search is a glob over file names (`find_files`), content search a literal string (`grep_files`). Without `shares`, every share `list_shares` returns. Shares are searched in parallel (5 s each); results are joined in share order (as named, else `list_shares` order), keeping Constellation's order within a share, and cut to the first `FILES_MAX_RESULTS`. Unranked, and the description says so. Returns `{ results: [{ share, path, lines? }], truncated, seen, skippedShares }`; `lines` (content search) are `{ line, text }`, text cut to 200 characters, at most 3 per file.
+- `files_summarize({ files: [{ share, path }], question? })`: takes the first `FILES_MAX_DOCUMENTS` files, fetches each (`file_info`, then `read_file` from line 1 with an `end_line` estimated from the byte limit), cuts each to `FILES_MAX_DOCUMENT_BYTES` on a UTF-8 boundary, and sends them to the summarizer. Returns `{ documents: [{ share, path, summary, truncated }], skipped: [{ share, path, reason }] }`. Directories and files that aren't text are skipped. File text never goes back to the phone: if the summarizer fails, the tool returns `isError` with a short message, not the text.
+- `{ share, path }` is the link the person uses to find the file (spoken as share and file name). Later Constellation work (download to the phone, open in Claude) consumes the same pair.
+- Every upstream response passes through a `fetch` that aborts once the body passes `max(4 × FILES_MAX_DOCUMENT_BYTES + 64 KiB, 256 KiB)`, so one huge line can't be buffered whole.
+- The MCP service also sends Constellation `limit` (= `FILES_MAX_RESULTS`) on `find_files`/`grep_files` and `max_bytes` (= `FILES_MAX_DOCUMENT_BYTES`) on `read_file`, so a Constellation that implements them (planned, `docs/phase4-implementation.md` WP-7) does the cutting at the source. It keeps its own limits either way: upstream output is untrusted. Sending them before Constellation supports them relies on its tool schemas ignoring unknown arguments; WP-7 checks that.
+- Upstream 401: the MCP service calls `needs-reconnect` (§3.2) and the tool returns `isError` with "Your Constellation connection needs to be reconnected." 
 
 ```ts
 type Connector = {
@@ -319,7 +378,9 @@ type Connector = {
         /** Env var holding the upstream MCP URL; the connector is `unavailable` when it is unset. */
         upstreamUrlEnv: string;
         scopes: string[];
-        capability: { id: string; title: string; description: string; load: "eager" | "lazy" };
+        /** Pass-through connectors only; an adapter connector's capability is in capabilities/capabilities.json. */
+        capability?: { id: string; title: string; description: string; load: "eager" | "lazy" };
+        /** The upstream tools that may be called: by the MCP service's own tools (adapter) or re-exposed (pass-through). */
         tools: Record<string, { readOnlyHint: boolean; confirmation?: string }>;
       };
 };
@@ -334,7 +395,7 @@ Initial entries:
 | `brave` | Brave Search | `mcp` | `api_key` | `apiKey` |
 | `pirate_weather` | Pirate Weather | `mcp` | `api_key` | `apiKey` |
 | `plex` | Plex | `mcp` | `api_key` | `token` (secret), `url`, `tlsName` (optional), `musicSection` (optional, default "Music") |
-| `constellation` | Constellation | `mcp` | `oauth_mcp` | `upstreamUrlEnv: CONSTELLATION_MCP_URL`; tools and policies per `docs/phase4-plan.md` §5 |
+| `constellation` | Constellation | `mcp` | `oauth_mcp` | `upstreamUrlEnv: CONSTELLATION_MCP_URL`; adapter connector; upstream allowlist `list_shares`, `find_files`, `grep_files`, `file_info`, `read_file` (`docs/phase4-plan.md` §5) |
 
 ## 6. Error reasons
 
@@ -345,7 +406,7 @@ Initial entries:
 | `rate_limited` | 429 | all limited routes | With `retry-after` |
 | `payload_too_large` | 413 | all with bodies | |
 | `invalid_body` | 400 | all with bodies | Not a JSON object |
-| `no_model_access` | 403 | `/v1/responses`, `/internal/virtual-key` | No Anthropic credential resolves. Spoken: "You don't have access to the assistant's language model yet." |
+| `no_model_access` | 403 | `/v1/responses`, `/internal/virtual-key`, `/internal/summarizer/virtual-key`, summarizer `/summarize` | No Anthropic credential resolves. Spoken: "You don't have access to the assistant's language model yet." |
 | `unknown_connector` | 404 | credential and connect routes, `POST /grants` | |
 | `invalid_fields` | 400 | `PUT /credentials` | |
 | `wrong_auth_kind` | 409 | `PUT /credentials`, connect start | |
@@ -472,4 +533,8 @@ Placeholders go in `deploy/*.env.example`; real values stay in `deploy/local/`.
 
 `PUBLIC_BASE_URL` and `CONSTELLATION_MCP_URL` must be https. Accounts already requires `PUBLIC_BASE_URL` at startup (any https placeholder works until WP-6 uses it).
 
-**MCP** (added): `ACCOUNTS_URL`, `ACCOUNTS_MCP_TOKEN`. No identity-provider settings: MCP verifies only internal tokens. Removed after the WP-3 import is verified: `BRAVE_API_KEY`, `PIRATE_WEATHER_API_KEY`, `PLEX_*`.
+**MCP** (added): `ACCOUNTS_URL`, `ACCOUNTS_MCP_TOKEN`. No identity-provider settings: MCP verifies only internal tokens. Removed after the WP-3 import is verified: `BRAVE_API_KEY`, `PIRATE_WEATHER_API_KEY`, `PLEX_*`. Added with the files tools (§5): `SUMMARIZER_URL` (optional; unset, `files_summarize` isn't offered), `SUMMARIZER_MCP_TOKEN`, `FILES_MAX_RESULTS` (default 20), `FILES_MAX_DOCUMENTS` (default 5), `FILES_MAX_DOCUMENT_BYTES` (default 16384). The defaults are starting guesses, to tune on the device.
+
+**Summarizer** (§3a): `PORT`, `ACCOUNTS_URL`, `ACCOUNTS_SUMMARIZER_TOKEN`, `SUMMARIZER_MCP_TOKEN`, `UPSTREAM_URL` (the filter proxy), `SUMMARIZER_MODEL`, `SUMMARIZER_MAX_DOCUMENTS` (default 5), `SUMMARIZER_MAX_INPUT_BYTES` (default 98304), `SUMMARIZER_MAX_OUTPUT_TOKENS` (default 600). Its document and byte limits are set at or above the MCP service's.
+
+**Accounts** (added with the summarizer): `ACCOUNTS_SUMMARIZER_TOKEN`.

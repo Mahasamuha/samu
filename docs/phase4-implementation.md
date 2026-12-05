@@ -1,6 +1,6 @@
 # Phase 4 implementation plan: principals, credentials, connectors
 
-Status: WP-K done 2026-11-30 (this file, `docs/phase4-plan.md`, `docs/phase4-api.md`, `docs/plan.md`, `CLAUDE.md`); WP-1, WP-2, V1 and V2 done 2026-11-30 (commits 4a11921, 2ec0077, 3acf092, a066585). The review-fix round (hardening, a Bifrost filter proxy, a shared server package) and WP-3 are done 2026-11-30 (commit 35df508; checked end to end on a scratch stack). WP-4 and WP-5 are done: built 2026-11-30 (commits 2230318, 8dcfa5a), deployed with WP-2 and WP-3 on the home server and checked on the Pixel 8 2026-12-01 (`docs/phase4-notes.md`); the second-person checks wait for a second person. WP-6 and WP-8 were planned together and built 2026-12-02, then checked on the workstation dev stack with the 6a (`docs/phase4-notes.md`): Constellation goes in read-only, the read-back templates leave phase 4, and the authorization server redirects straight to the app (`docs/phase4-plan.md` §2). Deployed on the home server and checked on the Pixel 8 with the first Play build 2026-12-04 (`docs/phase4-notes.md`). WP-7 is next. Drafted 2026-10-31. Builds on phase 3.5 (`docs/phase3.5-plan.md`): MCP `buildServer(principal)` builds a per-principal `capability://index`; upstream connector capabilities (Constellation) come from the accounts catalog; the MCP server's stale-while-revalidate cache of upstream `tools/list` is keyed by principal + connector (definitions only, never tokens).
+Status: WP-K done 2026-11-30 (this file, `docs/phase4-plan.md`, `docs/phase4-api.md`, `docs/plan.md`, `CLAUDE.md`); WP-1, WP-2, V1 and V2 done 2026-11-30 (commits 4a11921, 2ec0077, 3acf092, a066585). The review-fix round (hardening, a Bifrost filter proxy, a shared server package) and WP-3 are done 2026-11-30 (commit 35df508; checked end to end on a scratch stack). WP-4 and WP-5 are done: built 2026-11-30 (commits 2230318, 8dcfa5a), deployed with WP-2 and WP-3 on the home server and checked on the Pixel 8 2026-12-01 (`docs/phase4-notes.md`); the second-person checks wait for a second person. WP-6 and WP-8 were planned together and built 2026-12-02, then checked on the workstation dev stack with the 6a (`docs/phase4-notes.md`): Constellation goes in read-only, the read-back templates leave phase 4, and the authorization server redirects straight to the app (`docs/phase4-plan.md` §2). Deployed on the home server and checked on the Pixel 8 with the first Play build 2026-12-04 (`docs/phase4-notes.md`). 2026-12-05: Constellation became find-and-summarize with a summarizer service (`docs/phase4-plan.md` §2); WP-S (the summarizer) is next, then WP-7. Drafted 2026-10-31. Builds on phase 3.5 (`docs/phase3.5-plan.md`): MCP `buildServer(principal)` builds a per-principal `capability://index`; upstream connector capabilities (Constellation) come from the accounts catalog; the MCP server's stale-while-revalidate cache of upstream `tools/list` is keyed by principal + connector (definitions only, never tokens).
 
 ## Context
 
@@ -33,13 +33,14 @@ networks:  llm-edge = gateway, bifrost-filter           (the gateway's only path
            llm      = bifrost, bifrost-filter, accounts (accounts uses Bifrost admin API; the gateway is not on it)
            tools    = gateway, mcp
            control  = gateway, accounts
-           resolve  = mcp, accounts                     (MCP can reach accounts, never Bifrost)
+           resolve  = mcp, accounts, summarizer         (MCP can reach accounts and the summarizer, never Bifrost)
+           summarize-llm = summarizer, bifrost-filter   (the summarizer's only path to Bifrost; added 2026-12-05)
            db       = accounts, postgres
 ```
 
 `bifrost-filter` is a pinned unprivileged nginx that forwards only `POST /v1/responses` to Bifrost and answers 404 to everything else, so a compromised gateway can't reach Bifrost's admin API.
 
-Accounts is not on `tools`; MCP is not on `llm` or `db`.
+Accounts is not on `tools`; MCP is not on `llm`, `db` or `summarize-llm`; the summarizer is not on `llm`, `llm-edge` or `tools`.
 
 ## Verification tasks (before the dependent WP)
 
@@ -108,10 +109,30 @@ Sonnet implementor. Uses `oauth4webapi` (decision 2026-12-02, `docs/phase4-plan.
 - Docs when it ships: the allowlists in `docs/plan.md` §2 and `CLAUDE.md`; `deploy/*.env.example` (`CONSTELLATION_MCP_URL`, `PUBLIC_BASE_URL`).
 - Tests (mocked fetch and store): each discovery rejection; state replay, expiry and wrong connector; issuer mismatch; two concurrent resolves → one refresh; `invalid_grant` vs timeout on refresh; `finish` state binding (another principal's or connector's state is `invalid_state`) and the old public `/connect/callback` answering 404; CIMD document shape.
 
-### WP-7 — MCP upstream client + Constellation (after WP-6)
-- Catalog entry `constellation` (`oauth_mcp`, upstream URL from env placeholder, read-only allowlist from phase4-plan §5; writes, `delete`/`move`/`copy`/`list_hosts` excluded).
-- MCP: for each resolved `oauth_mcp` connector, SDK `Client` + `StreamableHTTPClientTransport` with the bearer; `tools/list` filtered by allowlist, renamed `constellation__<tool>`, annotations replaced from the catalog; `tools/call` forwarded. Per-upstream timeout (review item 7). Upstream 401 → ask accounts to mark `needs_reconnect`, tool result says "Your Constellation connection needs to be reconnected."
-- All upstream tools marked as outside content (openWorldHint) so the phone's confirmation policy treats the session as having read outside content.
+### WP-S — Summarizer service (after WP-6; added 2026-12-05)
+Sonnet implementor. Contract: `docs/phase4-api.md` §3.3 (token margin), §3.4, §3a, §9.
+- `summarizer/`: pnpm, TS strict ESM, Node ≥24, same shape as `mcp/` (`package.json`, `tsconfig`, `Dockerfile`, `.dockerignore`), linking `server-kit/`. `node:http`, `GET /healthz`, `POST /summarize`.
+- Auth: service token (constant time) plus the internal token, verified with `InternalTokenVerifier` and `RemoteKeySource` from `server-kit/`, as in `mcp/src/index.ts`.
+- Virtual key: `GET /internal/summarizer/virtual-key` at accounts, 60 s cache per subject, dropped on a Bifrost 401/403; `no_model_access` passes through as 403.
+- Model call: `POST /v1/responses` on `UPSTREAM_URL` (the filter) with `Bearer <vk>`; fixed system prompt, documents as quoted data, JSON output `{ summaries: [{ id, summary }] }`, output token cap, 20 s timeout. Input limits checked before anything else.
+- Accounts: a third caller `summarizer` (`ACCOUNTS_SUMMARIZER_TOKEN`) in `accounts/src/auth.ts` allowed only `GET /internal/summarizer/virtual-key` and `GET /internal/signing-keys`; the route verifies the internal token and reuses the VK lookup of `GET /internal/virtual-key`.
+- Gateway: internal-token cache margin 10 s → 45 s (`gateway/src/internalToken.ts`).
+- Deploy: `summarizer` service in `deploy/compose.yaml` (networks `resolve`, `summarize-llm`; filter joins `summarize-llm`), same hardening; `deploy/summarizer.env.example`; MCP and accounts env examples gain their new variables; README rows. `.github/workflows/images.yml`: `mahasamuha/samu-summarizer` with smoke env.
+- Docs when it ships: `docs/plan.md` §4 and decisions, `CLAUDE.md` repo layout and architecture paragraph.
+- Tests (mocked fetch): token and service-token rejection; input limits (count, bytes, question length) before any accounts or Bifrost call; VK cache and drop on 401/403; `no_model_access`; unparseable model output → 502; logs never contain question, labels, text or summaries; the accounts route per caller (gateway and MCP tokens get 404).
+
+### WP-7 — MCP files tools + Constellation client (after WP-S; rewritten 2026-12-05)
+Sonnet implementor. Contract: `docs/phase4-api.md` §3.2 (resolve entries, needs-reconnect), §5 (files tools), §9.
+- MCP, resolve: parse `oauth_mcp` entries (`accessToken`, `upstreamUrl` https only, `tools` allowlist) alongside API keys; `TOOL_CONNECTORS` gains `files_search` and `files_summarize` → `constellation`.
+- MCP, upstream client: SDK `Client` + `StreamableHTTPClientTransport` with the bearer, no `authProvider` (a 401 surfaces as `StreamableHTTPError` code 401; test it on the pinned SDK). One client per request, closed at the end, `ms` logged per call. A custom `fetch` aborts any response body over the ceiling in §5. Only allowlisted upstream tools are called.
+- MCP, `files_search` and `files_summarize` per `docs/phase4-api.md` §5: fan-out across shares, first-N joining, line and result caps, the byte cut on a UTF-8 boundary, summarizer call, `{ share, path }` links. Always send `limit` and `max_bytes` upstream; verify against the current Constellation that unknown arguments are ignored (if not, send them only behind a config flag and say so in the PR).
+- MCP, settings: `FILES_MAX_RESULTS`, `FILES_MAX_DOCUMENTS`, `FILES_MAX_DOCUMENT_BYTES`, `SUMMARIZER_URL`, `SUMMARIZER_MCP_TOKEN` in `mcp/src/config.ts`.
+- MCP, upstream 401: `POST /internal/connections/constellation/needs-reconnect`, tool returns the reconnect message. Other upstream failures: a generic `isError` message, status logged, upstream error text not forwarded. Summarizer failure: `isError`, never the file text.
+- Accounts: implement needs-reconnect (forced refresh under the lock, `docs/phase4-api.md` §3.2). Catalog: Constellation's allowlist becomes `list_shares`, `find_files`, `grep_files`, `file_info`, `read_file`; drop its `capability` (optional in the type now).
+- `capabilities/capabilities.json`: capability `files` (lazy), tools `files_search`, `files_summarize` (remote).
+- Logs: connector, operation, status, `ms`, counts. Never patterns, paths, file text or summaries.
+- Tests: share fan-out order and first-N cut; a slow or offline share skipped and reported; byte cut on a multi-byte boundary; the response ceiling aborts; non-allowlisted upstream tool never called; directories and non-text skipped; summarizer failure doesn't leak text; 401 → needs-reconnect and message; accounts needs-reconnect branches (no connection, `invalid_grant`, refresh succeeds, other failure, API-key connector).
+- Constellation repo (separate, not phase 4): `limit` on `find_files`/`grep_files`, `max_bytes` on `read_file` with `truncated` and `total_bytes`.
 
 ### WP-8 — App: OAuth connect (after WP-6 contract; parallel with WP-6)
 Sonnet implementor. Read-back templates were dropped from this WP on 2026-12-02 (review item 8).
@@ -127,11 +148,11 @@ Sonnet implementor. Read-back templates were dropped from this WP on 2026-12-02 
 
 ```
 WP-K ─┬─ WP-1 ─ (V1) ─ WP-2 ─ WP-3 ─┬─ WP-4
-      │                             └─ (V3) ─ WP-6 ─ WP-7
+      │                             └─ (V3) ─ WP-6 ─ WP-S ─ WP-7
       └─ WP-5 (UI against contract) · WP-8 (against contract)
                                                    └─ WP-9
 ```
-Deploy and check on the home server after WP-2, WP-3 (then the env-key removal commit), WP-4, WP-7. Each deploy is usable on its own; WP-2 must leave the existing user's behavior unchanged.
+Deploy and check on the home server after WP-2, WP-3 (then the env-key removal commit), WP-4, WP-7 (with WP-S). Each deploy is usable on its own; WP-2 must leave the existing user's behavior unchanged.
 
 ## Verification
 
@@ -140,5 +161,6 @@ Deploy and check on the home server after WP-2, WP-3 (then the env-key removal c
 - WP-3: `docker compose exec mcp env` shows no provider keys after the follow-up; search/weather/music still work; `GET /connectors` never contains a secret (grep response).
 - WP-4: grant, use, revoke as the second principal; next request loses the tool / the LLM.
 - WP-6/8: connect Constellation from the phone; the row shows Connected; Disconnect revokes upstream. Replay a used `state` → rejected.
-- WP-7: "what's on the shopping list?" answered from a notes file, and a later call asks first (outside content); revoke in Asterism → spoken reconnect message and row shows Needs reconnect.
+- WP-S: a summarize request from the MCP container shows spend on the asking person's VK in Bifrost; a request over the limits is refused before any model call.
+- WP-7: "which file has the shopping list?" answers with share, path and a short summary, without file text in the gateway's body log; a search across all shares in one call; a later phone call asks first (outside content); revoke in Asterism → spoken reconnect message and row shows Needs reconnect (if Asterism's revocation leaves the refresh token valid, the forced refresh keeps the row active: record which).
 - Before each commit: diff check for hosts, IPs, domains, real IDs (CLAUDE.md).
