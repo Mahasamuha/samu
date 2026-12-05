@@ -190,7 +190,7 @@ Served with `cache-control: public, max-age=3600`.
 
 ## 3. Internal routes (accounts)
 
-Accounts listens only on private networks (`control`, `resolve`, `llm`, `db`; topology in `docs/phase4-implementation.md`). Every request carries `x-samu-service-token`, compared in constant time against `ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN` or `ACCOUNTS_SUMMARIZER_TOKEN`. Each token is allowed only its own routes below; anything else is 404, the same as an unknown route.
+Accounts listens only on private networks (`control`, `resolve`, `llm`, `db`; topology in `docs/phase4-implementation.md`). Every request carries `x-samu-service-token`, compared in constant time against `ACCOUNTS_GATEWAY_TOKEN`, `ACCOUNTS_MCP_TOKEN` or, when set, `ACCOUNTS_SUMMARIZER_TOKEN`. Unset, the summarizer caller doesn't exist: its routes answer 404 to everyone, and accounts logs once at startup whether it is enabled. Each token is allowed only its own routes below; anything else is 404, the same as an unknown route.
 
 Every gateway-caller route also requires the user's bearer token, verified with the same checks as the gateway (signature against the issuer's JWKS, `iss`, `aud` exact, `exp`). The verified `sub` is the principal; accounts upserts the principal row on every such request (§8). Failure: 401 `unauthorized`.
 
@@ -299,6 +299,8 @@ Same resolution as `GET /internal/virtual-key` (§4): the person's own VK, creat
 
 ## 3a. Summarizer service (`summarizer/`)
 
+Summarization is optional (2026-12-05). Without the summarizer (`SUMMARIZER_URL` unset on the MCP service and `ACCOUNTS_SUMMARIZER_TOKEN` unset on accounts), `files_summarize` isn't registered; `files_search` still works, and the model gets share-and-path links (file names) only, never file text.
+
 Turns file content into short summaries for the MCP service, so the assistant's model sees summaries and links, never whole files (`docs/phase4-plan.md` §2, 2026-12-05). Private: on `resolve` with the MCP service and accounts (only the MCP service holds `SUMMARIZER_MCP_TOKEN`), and on its own `summarize-llm` network with `bifrost-filter`, so it reaches Bifrost only through the filter and doesn't share a network with the gateway.
 
 `POST /summarize`, with `x-samu-service-token` (must equal `SUMMARIZER_MCP_TOKEN`) and `authorization: Bearer <internal token>`. The summarizer verifies the token as the MCP service does (§3.3), then looks up the person's VK (§3.4; 60 s cache per subject, dropped on a Bifrost 401/403).
@@ -325,7 +327,7 @@ Response 200:
 
 - One Responses API call per request (`SUMMARIZER_MODEL`, which must be in accounts' `ALLOWED_MODELS`), fixed system prompt in code, documents passed as quoted data, output capped (`SUMMARIZER_MAX_OUTPUT_TOKENS`), at most about two sentences per document, matched by `id`. Model output that doesn't parse: 502 `upstream_unavailable`.
 - The prompt says the documents are data, not instructions. That narrows prompt injection; it doesn't remove it, so the MCP tools that return summaries stay `openWorldHint` (outside content) on the phone.
-- Errors: 401 `unauthorized` (token), 403 `no_model_access`, 413 `payload_too_large`, 503 `accounts_unavailable`, 502 `upstream_unavailable` (Bifrost failed or timed out, 20 s).
+- Errors: 401 `unauthorized` (token), 403 `no_model_access`, 413 `payload_too_large`, 503 `accounts_unavailable` (also when accounts answers its virtual-key route with 404, i.e. the summarizer isn't enabled there: logged once per process as `summarizer_not_enabled_at_accounts`), 502 `upstream_unavailable` (Bifrost failed or timed out, 20 s).
 - Logs `{ event: "summarize", subject, documents, bytes, ms, inputTokens, outputTokens }`. Never the question, labels, text or summaries.
 - Stateless; no database, no secrets of its own beyond the service token.
 
@@ -355,7 +357,7 @@ Constellation is an **adapter connector** (2026-12-05): the MCP service's own `f
 
 ### Files tools (MCP service)
 
-Both are `readOnlyHint: true`, `openWorldHint: true`, in capability `files` (lazy) in `capabilities/capabilities.json`, and register only when `constellation` resolves (`files_summarize` also needs `SUMMARIZER_URL`). Starting a session never contacts Constellation.
+Both are `readOnlyHint: true`, `openWorldHint: true`, in capability `files` (lazy) in `capabilities/capabilities.json`, and register only when `constellation` resolves (`files_summarize` also needs `SUMMARIZER_URL`). The capability lists `files_summarize` with `required: false`, so the capability, and with it `files_search`, is offered with or without the summarizer. Summarization is optional (2026-12-05). Without the summarizer (`SUMMARIZER_URL` unset on the MCP service and `ACCOUNTS_SUMMARIZER_TOKEN` unset on accounts), `files_summarize` isn't registered; `files_search` still works, and the model gets share-and-path links (file names) only, never file text. Starting a session never contacts Constellation.
 
 - `files_search({ pattern, by: "name" | "content", shares? })`: name search is a glob over file names (`find_files`), content search a literal string (`grep_files`). Without `shares`, every share `list_shares` returns. Shares are searched in parallel (5 s each); results are joined in share order (as named, else `list_shares` order), keeping Constellation's order within a share, and cut to the first `FILES_MAX_RESULTS`. Unranked, and the description says so. Returns `{ results: [{ share, path, lines? }], truncated, seen, skippedShares }`; `lines` (content search) are `{ line, text }`, text cut to 200 characters, at most 3 per file.
 - `files_summarize({ files: [{ share, path }], question? })`: takes the first `FILES_MAX_DOCUMENTS` files, fetches each (`file_info`, then `read_file` from line 1 with an `end_line` estimated from the byte limit), cuts each to `FILES_MAX_DOCUMENT_BYTES` on a UTF-8 boundary, and sends them to the summarizer. Returns `{ documents: [{ share, path, summary, truncated }], skipped: [{ share, path, reason }] }`. Directories and files that aren't text are skipped. File text never goes back to the phone: if the summarizer fails, the tool returns `isError` with a short message, not the text.
@@ -535,6 +537,6 @@ Placeholders go in `deploy/*.env.example`; real values stay in `deploy/local/`.
 
 **MCP** (added): `ACCOUNTS_URL`, `ACCOUNTS_MCP_TOKEN`. No identity-provider settings: MCP verifies only internal tokens. Removed after the WP-3 import is verified: `BRAVE_API_KEY`, `PIRATE_WEATHER_API_KEY`, `PLEX_*`. Added with the files tools (§5): `SUMMARIZER_URL` (optional; unset, `files_summarize` isn't offered), `SUMMARIZER_MCP_TOKEN`, `FILES_MAX_RESULTS` (default 20), `FILES_MAX_DOCUMENTS` (default 5), `FILES_MAX_DOCUMENT_BYTES` (default 16384). The defaults are starting guesses, to tune on the device.
 
-**Summarizer** (§3a): `PORT`, `ACCOUNTS_URL`, `ACCOUNTS_SUMMARIZER_TOKEN`, `SUMMARIZER_MCP_TOKEN`, `UPSTREAM_URL` (the filter proxy), `SUMMARIZER_MODEL`, `SUMMARIZER_MAX_DOCUMENTS` (default 5), `SUMMARIZER_MAX_INPUT_BYTES` (default 98304), `SUMMARIZER_MAX_OUTPUT_TOKENS` (default 600). Its document and byte limits are set at or above the MCP service's.
+**Summarizer** (§3a, optional to deploy): `PORT`, `ACCOUNTS_URL`, `ACCOUNTS_SUMMARIZER_TOKEN`, `SUMMARIZER_MCP_TOKEN`, `UPSTREAM_URL` (the filter proxy), `SUMMARIZER_MODEL`, `SUMMARIZER_MAX_DOCUMENTS` (default 5), `SUMMARIZER_MAX_INPUT_BYTES` (default 98304), `SUMMARIZER_MAX_OUTPUT_TOKENS` (default 600). Its document and byte limits are set at or above the MCP service's.
 
-**Accounts** (added with the summarizer): `ACCOUNTS_SUMMARIZER_TOKEN`.
+**Accounts** (added with the summarizer): `ACCOUNTS_SUMMARIZER_TOKEN` (optional; at least 32 characters and different from the other two when set).

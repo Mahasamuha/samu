@@ -36,6 +36,7 @@ export class AccountsVirtualKeys implements VirtualKeySource {
   private readonly cache = new Map<string, Entry>();
   private readonly ttlMs: number;
   private readonly now: () => number;
+  private notEnabledLogged = false;
 
   constructor(private readonly options: VirtualKeyOptions) {
     this.ttlMs = options.ttlMs ?? 60_000;
@@ -62,8 +63,15 @@ export class AccountsVirtualKeys implements VirtualKeySource {
         "no_model_access",
       );
     }
+    if (response.status === 404 && !this.notEnabledLogged) {
+      // Accounts has no summarizer caller (ACCOUNTS_SUMMARIZER_TOKEN unset there, or a different value): a
+      // configuration mismatch, logged once so it doesn't flood the log.
+      this.notEnabledLogged = true;
+      log("summarizer_not_enabled_at_accounts");
+    }
     if (!response.ok) {
-      // A 401 or 404 here, with a token this service just verified, means the services are misconfigured.
+      // A 401 or 404 here, with a token this service just verified, means the services are misconfigured (a 404 is
+      // logged above).
       await response.body?.cancel();
       log("accounts_rejected_lookup", { status: response.status });
       throw accountsUnavailable();

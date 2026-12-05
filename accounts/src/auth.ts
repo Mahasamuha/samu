@@ -49,7 +49,11 @@ export function identifyCaller(
   header: string | undefined,
   tokens: Config["serviceTokens"],
 ): Caller {
-  const matches = CALLERS.map((caller) => tokenMatches(header, tokens[caller]));
+  // A caller without a token (the optional summarizer) doesn't exist: nothing can match it.
+  const matches = CALLERS.map((caller) => {
+    const expected = tokens[caller];
+    return expected !== undefined && tokenMatches(header, expected);
+  });
   const index = matches.indexOf(true);
   if (index !== -1) return CALLERS[index] as Caller;
   throw new HttpError(404, "Not found");

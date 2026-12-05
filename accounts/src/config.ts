@@ -39,7 +39,8 @@ export interface Config {
   serviceTokens: {
     gateway: string;
     mcp: string;
-    summarizer: string;
+    /** Unset when summarization isn't deployed: the summarizer caller then doesn't exist. */
+    summarizer: string | undefined;
   };
   /** Issuer exactly as it appears in the token's `iss` claim. */
   issuerUrl: string;
@@ -88,7 +89,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     serviceTokens: {
       gateway: serviceToken(env, "ACCOUNTS_GATEWAY_TOKEN"),
       mcp: serviceToken(env, "ACCOUNTS_MCP_TOKEN"),
-      summarizer: serviceToken(env, "ACCOUNTS_SUMMARIZER_TOKEN"),
+      summarizer: env.ACCOUNTS_SUMMARIZER_TOKEN
+        ? serviceToken(env, "ACCOUNTS_SUMMARIZER_TOKEN")
+        : undefined,
     },
     issuerUrl: httpsUrl(env, "ISSUER_URL"),
     jwksUrl: env.JWKS_URL ? httpsUrl(env, "JWKS_URL") : undefined,

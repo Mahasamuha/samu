@@ -90,7 +90,11 @@ const handler = createHandler({
 });
 const server = createServer((req, res) => void handler(req, res));
 server.listen(config.port, () =>
-  log("listening", { version: config.version, port: config.port }),
+  log("listening", {
+    version: config.version,
+    port: config.port,
+    summarizerCaller: config.serviceTokens.summarizer !== undefined,
+  }),
 );
 
 // A key is also made on first use, so a failure here only delays the first token.

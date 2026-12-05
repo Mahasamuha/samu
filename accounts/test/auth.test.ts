@@ -34,6 +34,24 @@ describe("identifyCaller", () => {
   });
 });
 
+describe("without a summarizer token", () => {
+  const without = {
+    gateway: tokens.gateway,
+    mcp: tokens.mcp,
+    summarizer: undefined,
+  };
+
+  test("the other callers still resolve, and nothing matches the summarizer", () => {
+    assert.equal(identifyCaller(tokens.gateway, without), "gateway");
+    assert.equal(identifyCaller(tokens.mcp, without), "mcp");
+    for (const header of [tokens.summarizer, "", undefined, "undefined"])
+      assert.throws(
+        () => identifyCaller(header, without),
+        (e) => e instanceof HttpError && e.status === 404,
+      );
+  });
+});
+
 describe("route permissions", () => {
   test("the MCP caller gets only the resolve routes; the gateway none of them", () => {
     assert.ok(callerMayUse("mcp", "POST /internal/resolve"));

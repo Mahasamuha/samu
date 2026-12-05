@@ -110,7 +110,6 @@ jobs:
               -e ACCOUNTS_MASTER_KEY_VERSION=1
               -e ACCOUNTS_GATEWAY_TOKEN=smoke-smoke-smoke-smoke-smoke-smoke-gw
               -e ACCOUNTS_MCP_TOKEN=smoke-smoke-smoke-smoke-smoke-smoke-mcp
-              -e ACCOUNTS_SUMMARIZER_TOKEN=smoke-smoke-smoke-smoke-smoke-smoke-sum
               -e ISSUER_URL=https://issuer.invalid/
               -e JWKS_URL=https://issuer.invalid/jwks
               -e AUDIENCE=smoke

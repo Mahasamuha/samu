@@ -74,6 +74,8 @@ services:
   # `summarize-llm` network with the filter. No ports, no secrets of its own beyond two service tokens.
   summarizer:
     <<: *hardened
+    # Optional: not started unless the `summarizer` profile is on (README, "Enabling the summarizer").
+    profiles: [summarizer]
     image: mahasamuha/samu-summarizer:${IMAGE_TAG:-latest}
     restart: unless-stopped
     # summarizer.env holds ACCOUNTS_SUMMARIZER_TOKEN (the same value as in accounts.env), SUMMARIZER_MCP_TOKEN (the same

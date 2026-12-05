@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { HttpError } from "@samu/server-kit";
-import { silenceLogs } from "@samu/server-kit/testing";
+import { captureLogs, silenceLogs } from "@samu/server-kit/testing";
 import { AccountsVirtualKeys } from "../src/virtualKey.js";
 import { initOf, urlOf } from "./helpers.js";
 
@@ -91,5 +91,22 @@ describe("AccountsVirtualKeys", () => {
           e.reason === "accounts_unavailable",
       );
     }
+  });
+
+  test("a 404 from accounts is 503 accounts_unavailable, logged once per process", async () => {
+    const logs = captureLogs();
+    const { keys } = setup(() => new Response("{}", { status: 404 }));
+    for (let i = 0; i < 3; i++)
+      await assert.rejects(
+        keys.get("a", "Bearer t"),
+        (e) =>
+          e instanceof HttpError &&
+          e.status === 503 &&
+          e.reason === "accounts_unavailable",
+      );
+    const notEnabled = logs.filter((line) =>
+      line.includes("summarizer_not_enabled_at_accounts"),
+    );
+    assert.equal(notEnabled.length, 1);
   });
 });

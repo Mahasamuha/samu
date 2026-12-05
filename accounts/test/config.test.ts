@@ -99,7 +99,6 @@ describe("loadConfig", () => {
       "ACCOUNTS_MASTER_KEY_VERSION",
       "ACCOUNTS_GATEWAY_TOKEN",
       "ACCOUNTS_MCP_TOKEN",
-      "ACCOUNTS_SUMMARIZER_TOKEN",
       "ISSUER_URL",
       "AUDIENCE",
       "PUBLIC_BASE_URL",
@@ -153,6 +152,17 @@ describe("loadConfig", () => {
     rejects(
       { ACCOUNTS_SUMMARIZER_TOKEN: "x".repeat(31) },
       /ACCOUNTS_SUMMARIZER_TOKEN must be at least 32/,
+    );
+  });
+
+  test("the summarizer token is optional; unset or empty leaves the caller out", () => {
+    for (const value of [undefined, ""]) {
+      const config = loadConfig(validEnv({ ACCOUNTS_SUMMARIZER_TOKEN: value }));
+      assert.equal(config.serviceTokens.summarizer, undefined);
+    }
+    assert.equal(
+      loadConfig(validEnv()).serviceTokens.summarizer,
+      "z".repeat(32),
     );
   });
 

@@ -68,6 +68,8 @@ describe("server", () => {
   const reasonOf = async (res: Response) =>
     ((await res.json()) as { error: { reason: string } }).error.reason;
 
+  let allDeps: Deps;
+
   before(async () => {
     const deps: Deps = {
       config: {
@@ -185,6 +187,7 @@ describe("server", () => {
         },
       },
     };
+    allDeps = deps;
     local = await listen((req, res) => void createHandler(deps)(req, res));
   });
   after(() => local.close());
@@ -519,6 +522,36 @@ describe("server", () => {
         body: method === "POST" ? "{}" : undefined,
       });
       assert.equal(res.status, 404, path);
+    }
+  });
+
+  test("without a summarizer token, the summarizer's route is 404 for everyone", async () => {
+    const disabled = await listen(
+      (req, res) =>
+        void createHandler({
+          ...allDeps,
+          config: {
+            version: "x",
+            serviceTokens: {
+              gateway: GATEWAY,
+              mcp: MCP,
+              summarizer: undefined,
+            },
+          },
+        })(req, res),
+    );
+    try {
+      for (const token of [GATEWAY, MCP, SUMMARIZER]) {
+        const res = await fetch(
+          `${disabled.url}/internal/summarizer/virtual-key`,
+          {
+            headers: { [SERVICE_TOKEN_HEADER]: token, authorization: INTERNAL },
+          },
+        );
+        assert.equal(res.status, 404, `token ${token[0]}`);
+      }
+    } finally {
+      await disabled.close();
     }
   });
 

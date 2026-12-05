@@ -127,6 +127,7 @@ Phone ── HTTPS + bearer ──▶ Reverse proxy ──▶ Auth gateway
 
 ### Summarizer service (new, 2026-12-05)
 
+- Optional: Without the summarizer (`SUMMARIZER_URL` unset on the MCP service and `ACCOUNTS_SUMMARIZER_TOKEN` unset on accounts), `files_summarize` isn't registered; `files_search` still works, and the model gets share-and-path links (file names) only, never file text. Enabling it is configuration only: the summarizer container, its three tokens, and `SUMMARIZER_MODEL` in accounts' `ALLOWED_MODELS`.
 - TypeScript on Node like the others; stateless, no database. Contract: `docs/phase4-api.md` §3a.
 - Called only by the MCP service (its own service token plus the internal token). Verifies the internal token itself, gets the person's virtual key from accounts (`GET /internal/summarizer/virtual-key`, its own caller token, 60 s cache), and calls Bifrost's `POST /v1/responses` through `bifrost-filter`.
 - One call per request: a fixed prompt in code, documents passed as data, a document count, an input byte ceiling and an output token cap of its own.
