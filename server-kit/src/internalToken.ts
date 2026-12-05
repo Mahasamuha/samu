@@ -12,6 +12,7 @@ import {
   type AccountsRequestOptions,
 } from "./accounts.js";
 import { HttpError } from "./errors.js";
+import { log } from "./log.js";
 import type { Identity } from "./verifier.js";
 
 /** Claims of the token accounts mints for the MCP service (docs/phase4-api.md §3.3). */
@@ -117,6 +118,8 @@ export interface RemoteKeySourceOptions extends AccountsRequestOptions {
   cacheMs?: number;
   /** Minimum time between refetches forced by an unknown `kid`, so garbage tokens can't make a fetch per request. Default 10 s. */
   refetchCooldownMs?: number;
+  /** Called with every status accounts answers to a fetch, before it is interpreted. Must not throw. */
+  onStatus?: (status: number) => void;
 }
 
 /**
@@ -132,6 +135,8 @@ export class RemoteKeySource implements InternalKeySource {
   private readonly now: () => number;
   private readonly cacheMs: number;
   private readonly cooldownMs: number;
+  /** Statuses already logged, so a failing accounts logs each distinct status once, not on every retry. */
+  private readonly loggedStatuses = new Set<number>();
 
   constructor(private readonly options: RemoteKeySourceOptions) {
     this.now = options.now ?? Date.now;
@@ -163,8 +168,13 @@ export class RemoteKeySource implements InternalKeySource {
         "GET",
         "/internal/signing-keys",
       );
+      this.options.onStatus?.(response.status);
       if (!response.ok) {
         await response.body?.cancel();
+        if (!this.loggedStatuses.has(response.status)) {
+          this.loggedStatuses.add(response.status);
+          log("accounts_rejected_signing_keys", { status: response.status });
+        }
         throw new Error(`status ${response.status}`);
       }
       this.keys = parseKeys(await response.json());

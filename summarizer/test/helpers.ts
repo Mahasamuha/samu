@@ -1,7 +1,7 @@
 import { afterEach, mock } from "node:test";
 import { HttpError } from "@samu/server-kit";
 import type { Config } from "../src/config.js";
-import type { VirtualKeySource } from "../src/virtualKey.js";
+import type { VirtualKeyCache } from "@samu/server-kit";
 
 // Stubs made with the global mock are undone after every test in the importing file.
 afterEach(() => mock.restoreAll());
@@ -60,7 +60,10 @@ export function initOf(init: RequestInit | undefined): {
 /** Counts calls and answers like accounts would. */
 export function fakeVirtualKeys(
   behavior: () => string = () => VIRTUAL_KEY,
-): VirtualKeySource & { gets: string[]; drops: string[] } {
+): Pick<VirtualKeyCache, "get" | "drop"> & {
+  gets: string[];
+  drops: string[];
+} {
   const gets: string[] = [];
   const drops: string[] = [];
   return {

@@ -1,22 +1,36 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { HttpError } from "@samu/server-kit";
-import { captureLogs } from "@samu/server-kit/testing";
-import { summarizerVirtualKeys } from "../src/virtualKey.js";
+import {
+  captureLogs,
+  makeKey,
+  signInternalToken,
+} from "@samu/server-kit/testing";
+import {
+  accountsDeps,
+  notEnabledReporter,
+  summarizerVirtualKeys,
+} from "../src/virtualKey.js";
 import { initOf, urlOf } from "./helpers.js";
 
 function setup(answer: () => Response) {
   const seen: Array<{ url: string; headers: Record<string, string> }> = [];
-  const keys = summarizerVirtualKeys({
-    baseUrl: "http://accounts.invalid",
-    serviceToken: "service-token",
-    fetchFn: (input, init) => {
-      seen.push({ url: urlOf(input), headers: initOf(init).headers });
-      return Promise.resolve(answer());
+  const keys = summarizerVirtualKeys(
+    {
+      baseUrl: "http://accounts.invalid",
+      serviceToken: "service-token",
+      fetchFn: (input, init) => {
+        seen.push({ url: urlOf(input), headers: initOf(init).headers });
+        return Promise.resolve(answer());
+      },
     },
-  });
+    notEnabledReporter(),
+  );
   return { keys, seen };
 }
+
+const notEnabledLines = (logs: string[]) =>
+  logs.filter((line) => line.includes("summarizer_not_enabled_at_accounts"));
 
 // The cache itself is tested in server-kit; these check the summarizer's wiring.
 describe("summarizerVirtualKeys", () => {
@@ -44,16 +58,96 @@ describe("summarizerVirtualKeys", () => {
           e.status === 503 &&
           e.reason === "accounts_unavailable",
       );
-    const notEnabled = logs.filter((line) =>
-      line.includes("summarizer_not_enabled_at_accounts"),
-    );
-    assert.equal(notEnabled.length, 1);
+    assert.equal(notEnabledLines(logs).length, 1);
   });
 
   test("other statuses don't log the not-enabled line", async () => {
     const logs = captureLogs();
     const { keys } = setup(() => new Response("{}", { status: 500 }));
     await assert.rejects(keys.get("a", "Bearer t"));
-    assert.ok(!logs.some((l) => l.includes("summarizer_not_enabled")));
+    assert.equal(notEnabledLines(logs).length, 0);
+  });
+});
+
+describe("accountsDeps against an accounts without the summarizer caller", () => {
+  const DAY = 86_400_000;
+
+  /** A fake accounts: signing keys answer `signingKeys`, the virtual-key route `virtualKey`. */
+  async function accounts(
+    signingKeys: (key: Awaited<ReturnType<typeof makeKey>>) => Response,
+    virtualKey: () => Response,
+  ) {
+    const key = await makeKey("k1", "EdDSA");
+    const deps = accountsDeps({
+      baseUrl: "http://accounts.invalid",
+      serviceToken: "service-token",
+      fetchFn: (input) =>
+        Promise.resolve(
+          urlOf(input).endsWith("/internal/signing-keys")
+            ? signingKeys(key)
+            : virtualKey(),
+        ),
+    });
+    const token = `Bearer ${await signInternalToken(key)}`;
+    return { deps, token };
+  }
+
+  const keysOk = (key: Awaited<ReturnType<typeof makeKey>>) =>
+    Response.json({
+      keys: [
+        {
+          ...key.jwk,
+          notBefore: new Date(Date.now() - DAY).toISOString(),
+          expiresAt: new Date(Date.now() + DAY).toISOString(),
+        },
+      ],
+    });
+  const notFound = () => new Response("{}", { status: 404 });
+  const unavailable = (e: unknown) =>
+    e instanceof HttpError &&
+    e.status === 503 &&
+    e.reason === "accounts_unavailable";
+
+  test("a 404 on the signing keys is 503, and the diagnostic fires once", async () => {
+    const logs = captureLogs();
+    const { deps, token } = await accounts(notFound, notFound);
+    for (let i = 0; i < 3; i++)
+      await assert.rejects(deps.verifier.verify(token), unavailable);
+    assert.equal(notEnabledLines(logs).length, 1);
+  });
+
+  test("a 404 on the virtual-key route is 503, and the diagnostic fires once", async () => {
+    const logs = captureLogs();
+    const { deps, token } = await accounts(keysOk, notFound);
+    const { subject } = await deps.verifier.verify(token);
+    for (let i = 0; i < 3; i++)
+      await assert.rejects(deps.virtualKeys.get(subject, token), unavailable);
+    assert.equal(notEnabledLines(logs).length, 1);
+  });
+
+  test("a 404 on both routes still logs exactly once", async () => {
+    const logs = captureLogs();
+    const key = await makeKey("k1", "EdDSA");
+    let signingKeysUp = true;
+    const deps = accountsDeps({
+      baseUrl: "http://accounts.invalid",
+      serviceToken: "service-token",
+      fetchFn: (input) =>
+        Promise.resolve(
+          urlOf(input).endsWith("/internal/signing-keys") && signingKeysUp
+            ? keysOk(key)
+            : notFound(),
+        ),
+    });
+    const token = `Bearer ${await signInternalToken(key)}`;
+    const { subject } = await deps.verifier.verify(token);
+    await assert.rejects(deps.virtualKeys.get(subject, token), unavailable);
+    signingKeysUp = false;
+    // A fresh unknown kid forces a refetch, which now 404s as well.
+    const other = await makeKey("k2", "EdDSA");
+    await assert.rejects(
+      deps.verifier.verify(`Bearer ${await signInternalToken(other)}`),
+    );
+    assert.equal(notEnabledLines(logs).length, 1);
   });
 });

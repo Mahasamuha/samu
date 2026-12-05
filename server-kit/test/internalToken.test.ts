@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { afterEach, describe, mock, test } from "node:test";
 import { SignJWT } from "jose";
 import { SERVICE_TOKEN_HEADER } from "../src/accounts.js";
 import { HttpError } from "../src/errors.js";
@@ -10,10 +10,13 @@ import {
   type InternalKeySource,
 } from "../src/internalToken.js";
 import {
+  captureLogs,
   makeKey,
   signInternalToken,
   type TestKey,
 } from "../src/testing/index.js";
+
+afterEach(() => mock.restoreAll());
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");
 const DAY = 86_400_000;
@@ -242,6 +245,31 @@ describe("RemoteKeySource", () => {
     assert.equal(calls.length, 2);
     assert.equal(await source.find("nope"), undefined);
     assert.equal(calls.length, 2);
+  });
+
+  test("logs a rejected status once per distinct status, and reports every status to onStatus", async () => {
+    const logs = captureLogs();
+    const statuses: number[] = [];
+    const source = new RemoteKeySource({
+      baseUrl: "http://accounts.invalid",
+      serviceToken: "t",
+      fetchFn: () =>
+        Promise.resolve(
+          new Response("no", { status: statuses.length < 3 ? 404 : 500 }),
+        ),
+      onStatus: (status) => statuses.push(status),
+      refetchCooldownMs: 0,
+      cacheMs: 0,
+    });
+    for (let i = 0; i < 4; i++) await rejection(source.find("k1"));
+    assert.deepEqual(statuses, [404, 404, 404, 500]);
+    const rejected = logs
+      .map((line) => JSON.parse(line) as { event: string; status: number })
+      .filter((entry) => entry.event === "accounts_rejected_signing_keys");
+    assert.deepEqual(
+      rejected.map((entry) => entry.status),
+      [404, 500],
+    );
   });
 
   test("with nothing cached, a failed fetch is 503 accounts_unavailable", async () => {

@@ -1,39 +1,57 @@
 import {
+  InternalTokenVerifier,
   log,
+  RemoteKeySource,
   VirtualKeyCache,
   type AccountsRequestOptions,
+  type Identity,
 } from "@samu/server-kit";
 
-/** Where the summarizer gets the asking person's virtual key. An interface so the server can be tested without accounts. */
-export interface VirtualKeySource {
-  /**
-   * @param authorization The internal token as the caller presented it, which accounts verifies again.
-   * @throws HttpError 403 `no_model_access`, or 503 `accounts_unavailable` for anything else that goes wrong.
-   */
-  get(subject: string, authorization: string): Promise<string>;
-  /** Forgets the cached key, e.g. after Bifrost rejected it. */
-  drop(subject: string): void;
+/**
+ * Logs `summarizer_not_enabled_at_accounts` the first time accounts answers 404 to either of the summarizer's
+ * routes, and never again in this process. A 404 means accounts has no summarizer caller (ACCOUNTS_SUMMARIZER_TOKEN
+ * unset there, or a different value): a configuration mismatch, logged once so it doesn't flood the log.
+ */
+export function notEnabledReporter(): (status: number) => void {
+  let logged = false;
+  return (status) => {
+    if (status !== 404 || logged) return;
+    logged = true;
+    log("summarizer_not_enabled_at_accounts");
+  };
 }
 
 /**
- * The summarizer's own route at accounts (docs/phase4-api.md §3.4), cached per subject. A 404 means accounts has
- * no summarizer caller (ACCOUNTS_SUMMARIZER_TOKEN unset there, or a different value): a configuration mismatch,
- * logged once per process so it doesn't flood the log. The caller sees 503 `accounts_unavailable` as for any
- * other unexpected status.
+ * The summarizer's own virtual-key route at accounts (docs/phase4-api.md §3.4), cached per subject. A 404 reaches
+ * `onStatus`; the caller sees 503 `accounts_unavailable` as for any other unexpected status.
  */
 export function summarizerVirtualKeys(
   accounts: AccountsRequestOptions,
+  onStatus?: (status: number) => void,
   options: { ttlMs?: number; now?: () => number } = {},
-): VirtualKeySource {
-  let notEnabledLogged = false;
+): VirtualKeyCache {
   return new VirtualKeyCache({
     accounts,
     path: "/internal/summarizer/virtual-key",
     ...options,
-    onStatus: (status) => {
-      if (status !== 404 || notEnabledLogged) return;
-      notEnabledLogged = true;
-      log("summarizer_not_enabled_at_accounts");
-    },
+    onStatus,
   });
+}
+
+/**
+ * What the handler needs from accounts: the internal-token verifier (keys fetched from accounts, cached and
+ * refetched on an unknown kid; the user's token never reaches this service) and the virtual-key cache. Both report
+ * a 404 from accounts through one `notEnabledReporter`.
+ */
+export function accountsDeps(accounts: AccountsRequestOptions): {
+  verifier: { verify(authorization: string | undefined): Promise<Identity> };
+  virtualKeys: VirtualKeyCache;
+} {
+  const onStatus = notEnabledReporter();
+  return {
+    verifier: new InternalTokenVerifier(
+      new RemoteKeySource({ ...accounts, onStatus }),
+    ),
+    virtualKeys: summarizerVirtualKeys(accounts, onStatus),
+  };
 }
